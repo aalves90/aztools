@@ -2,6 +2,7 @@
 # Automacoes para Windows
 # Criado pensando em facilitar a vida na AZCorp Tech
 # ===================================================================================
+
 # --- BLOCO DE CONFIGURACAO CENTRAL ---
 $script:config = @{
 	LogoUrl               = "https://i.postimg.cc/mgwTK81L/favicon-48x48.png"
@@ -27,6 +28,14 @@ $script:config = @{
         @{ Name = "TeamViewer";                      ChocoPackage = "teamviewer";                     Executable = "TeamViewer.exe" }
     )
     
+# NOVO: Aplicativos de acesso remoto (para usuarios de TI e suporte)
+    RemoteAccessApps = @(
+        @{ Name = "AnyDesk";                         ChocoPackage = "anydesk.install";                Executable = "AnyDesk.exe" },
+        @{ Name = "TeamViewer";                      ChocoPackage = "teamviewer";                     Executable = "TeamViewer.exe" },
+        @{ Name = "PuTTY";               ChocoPackage = "putty" },
+		@{ Name = "WinSCP";                          ChocoPackage = "winscp";                         Executable = "WinSCP.exe" }
+    )
+
     # Aplicativos opcionais para usuarios avancados, desenvolvedores, etc.
     OptionalApps = @(
         @{ Name = "Google Chrome";                   ChocoPackage = "googlechrome";                   Executable = "chrome.exe" },
@@ -45,7 +54,6 @@ $script:config = @{
         @{ Name = "GIMP";                ChocoPackage = "gimp" },
         @{ Name = "OBS Studio";          ChocoPackage = "obs-studio" },
         @{ Name = "TreeSize Free";       ChocoPackage = "treesizefree" },
-        @{ Name = "PuTTY";               ChocoPackage = "putty" },
         @{ Name = "WinDirStat";          ChocoPackage = "windirstat" },
         @{ Name = "Greenshot";           ChocoPackage = "greenshot" }
     )
@@ -66,8 +74,8 @@ $script:config = @{
             "Code Cache (JS Compilado - Pesado)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Code Cache") }
             "Service Worker (Apps/Sites Pesados)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Service Worker\CacheStorage", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Service Worker\ScriptCache") }
             "GPU & Shader Cache" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\GPUCache", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\ShaderCache") }
-            "Arquivos Temporários (Blob)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Blob Storage") }
-            "Cookies e Histórico" = @{ Type = "File"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Network\Cookies", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\History") }
+            "Arquivos Temporarios (Blob)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Blob Storage") }
+            "Cookies e Historico" = @{ Type = "File"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Network\Cookies", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\History") }
         }
         "Google Chrome" = @{
             Processes = @("chrome");
@@ -75,7 +83,7 @@ $script:config = @{
             "Code Cache (JS Compilado)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Code Cache") }
             "Service Worker (Apps/Sites)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Service Worker\CacheStorage", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\Service Worker\ScriptCache") }
             "GPU & Shader Cache" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\GPUCache", "$env:LOCALAPPDATA\Google\Chrome\User Data\ShaderCache") }
-            "Cookies e Histórico" = @{ Type = "File"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Network\Cookies", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\History") }
+            "Cookies e Historico" = @{ Type = "File"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Network\Cookies", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\History") }
         }
         "Opera Stable" = @{ 
             Processes = @("opera", "opera_crashreporter");
@@ -337,10 +345,22 @@ public class User32 {
 Add-Type -TypeDefinition $user32Source -ErrorAction SilentlyContinue
 [User32]::SetProcessDPIAware() | Out-Null
 
-# --- Bloco de Verificacao de Administrador ---
-if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]"Administrator")) {
-    $powershellArgs = "-ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Definition)`""
-    Start-Process powershell.exe -ArgumentList $powershellArgs -Verb RunAs
+# --- Bloco de Verificacao de Administrador (ROBUSTO) ---
+$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]"Administrator")) {
+    # Pega o caminho correto do script, mesmo se tiver espacos ou for executado via ISE
+    $scriptPath = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Definition }
+    
+    if (-not $scriptPath) {
+        [System.Windows.Forms.MessageBox]::Show("Salve o script antes de executar para permitir a elevacao automatica.", "Erro", "OK", "Error")
+        exit
+    }
+
+    # Monta os argumentos garantindo as aspas para caminhos com espaco
+    $pArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+    
+    # Inicia o novo processo elevado e fecha este
+    Start-Process powershell.exe -ArgumentList $pArgs -Verb RunAs
     exit
 }
 
@@ -363,7 +383,9 @@ $script:hostname = [System.Net.Dns]::GetHostName()
 $script:foundCaches = @{}
 $script:isUpdatingChecks = $false
 $script:dismRepairSuggested = $false
-$script:cleanupTabHasBeenAnalyzed = $false
+$script:cleanupTabHasBeenAnalyzed = $false   # Para a aba de Limpeza
+$script:softwaresTabHasBeenAnalyzed = $false # Para a aba de Softwares
+$script:debloatTabHasBeenAnalyzed = $false   # Para a aba de Bloatware
 $script:initialScanTimer = New-Object System.Windows.Forms.Timer
 
 $script:executionJob = $null
@@ -379,10 +401,6 @@ $script:cachedWindowsFeatures = $null
 
 # Variavel para armazenar o estado da ordenacao das tabelas
 $script:listViewSortState = @{}
-
-#Criar um timer para fechar o programa em 15 min
-$script:shutdownTimer = New-Object System.Windows.Forms.Timer
-$script:shutdownSecondsRemaining = 15 * 60 # 15 minutos em segundos
 
 # --- Configuracao do Log ---
 $logFile = Join-Path -Path (Split-Path $MyInvocation.MyCommand.Definition) -ChildPath "AZTools-Install-Log_$($script:hostname).txt"
@@ -436,21 +454,21 @@ function Create-TitledControlPanel {
     
     $buttonPanel = New-Object System.Windows.Forms.Panel; $buttonPanel.Height = 30; $buttonPanel.Dock = "Bottom"
       
-    # Botão Marcar Todos
+    # Botao Marcar Todos
     $selectAllBtn = New-Object System.Windows.Forms.Button
     $selectAllBtn.Text = "Marcar Todos"
     $selectAllBtn.Dock = "Left"
     $selectAllBtn.AutoSize = $true
     $selectAllBtn.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
-    $selectAllBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0) # Espaço interno para beleza
+    $selectAllBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0) # Espaco interno para beleza
 
-    # Botão Desmarcar Todos
+    # Botao Desmarcar Todos
     $deselectAllBtn = New-Object System.Windows.Forms.Button
     $deselectAllBtn.Text = "Desmarcar Todos"
     $deselectAllBtn.Dock = "Left"
     $deselectAllBtn.AutoSize = $true
     $deselectAllBtn.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
-    $deselectAllBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0) # Espaço interno para beleza
+    $deselectAllBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0) # Espaco interno para beleza
     
     # ------------------------------------
     
@@ -470,7 +488,7 @@ function Create-TitledControlPanel {
         $extraBtn = New-Object System.Windows.Forms.Button
         $extraBtn.Text = $ExtraButtonText
         $extraBtn.Dock = "Right"
-        # Aplicamos a mesma lógica para o botão extra, caso ele exista
+        # Aplicamos a mesma logica para o botao extra, caso ele exista
         $extraBtn.AutoSize = $true
         $extraBtn.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
         $extraBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
@@ -496,7 +514,7 @@ function Create-ListViewManagementPanel {
     
     $buttonPanel = New-Object System.Windows.Forms.Panel; $buttonPanel.Height = 30; $buttonPanel.Dock = "Bottom"
     
-    # --- CORREÇÃO: AutoSize ---
+    # --- CORREcaO: AutoSize ---
     $analyzeButton = New-Object System.Windows.Forms.Button; $analyzeButton.Text = $AnalyzeButtonText; $analyzeButton.Dock = "Left"
     $analyzeButton.AutoSize = $true; $analyzeButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $analyzeButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
     
@@ -518,35 +536,88 @@ function Create-ListViewManagementPanel {
 function Create-TreeViewAnalysisPanel {
     param(
         [string]$Title,
-        [string]$AnalyzeButtonText,
-        [string]$CleanButtonText
+        [string]$AnalyzeButtonText
     )
     $group = New-Object System.Windows.Forms.GroupBox; $group.Text = $Title; $group.Dock = "Fill"
     $treeView = New-Object System.Windows.Forms.TreeView; $treeView.Dock = "Fill"; $treeView.CheckBoxes = $true
     
     $summaryLabel = New-Object System.Windows.Forms.Label; $summaryLabel.Dock = "Bottom"; $summaryLabel.Text = "Total a ser limpo: 0 B"; $summaryLabel.TextAlign = "MiddleRight"
     
-    $buttonPanel = New-Object System.Windows.Forms.Panel; $buttonPanel.Height = 30; $buttonPanel.Dock = "Bottom"
+    # --- LAYOUT DE BOTOES (TableLayoutPanel) ---
+    $buttonPanel = New-Object System.Windows.Forms.TableLayoutPanel
+    $buttonPanel.Height = 35; $buttonPanel.Dock = "Bottom"
+    # Agora sao 6 colunas para caber o novo botao
+    $buttonPanel.ColumnCount = 6
+    $buttonPanel.RowCount = 1
     
-    $analyzeButton = New-Object System.Windows.Forms.Button; $analyzeButton.Text = $AnalyzeButtonText; $analyzeButton.Dock = "Left"
-    $analyzeButton.AutoSize = $true; $analyzeButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $analyzeButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
+    # Configuracao das Colunas:
+    # 1. Analisar | 2. Filtro | 3. Vazio | 4. Segura (Select) | 5. Total (Select) | 6. Limpar Agora (Acao)
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, 150)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+
+    # 1. Botao Analisar
+    $analyzeButton = New-Object System.Windows.Forms.Button; $analyzeButton.Text = $AnalyzeButtonText; $analyzeButton.Dock = "Fill"
+    $analyzeButton.AutoSize = $true; $analyzeButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
     
-    $cleanButton = New-Object System.Windows.Forms.Button; $cleanButton.Text = $CleanButtonText; $cleanButton.Dock = "Right"; $cleanButton.Enabled = $false
-    $cleanButton.AutoSize = $true; $cleanButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $cleanButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
-    # --------------------------
+    # 2. Filtro de Ordenacao
+    $cbFiltro = New-Object System.Windows.Forms.ComboBox
+    $cbFiltro.Items.AddRange(@("Tamanho (Maior > Menor)", "Nome (A-Z)"))
+    $cbFiltro.SelectedIndex = 0 
+    $cbFiltro.DropDownStyle = "DropDownList"
+    $cbFiltro.Dock = "Fill"
+    $cbFiltro.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
+
+    # 4. Botao Limpeza Segura (Apenas Seleciona)
+    $simpleCleanButton = New-Object System.Windows.Forms.Button; $simpleCleanButton.Text = "Limpeza Segura"; $simpleCleanButton.Dock = "Fill"; $simpleCleanButton.Enabled = $false
+    $simpleCleanButton.AutoSize = $true; $simpleCleanButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
+    $toolTip = New-Object System.Windows.Forms.ToolTip
+    $toolTip.SetToolTip($simpleCleanButton, "Seleciona apenas itens seguros (cache, temp). Nao apaga nada ainda.")
+
+    # 5. Botao Limpeza Total (Apenas Seleciona)
+    $deepCleanButton = New-Object System.Windows.Forms.Button; $deepCleanButton.Text = "Limpeza Total"; $deepCleanButton.Dock = "Fill"; $deepCleanButton.Enabled = $false
+    $deepCleanButton.AutoSize = $true; $deepCleanButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
+    $deepCleanButton.BackColor = [System.Drawing.Color]::Salmon
+    $deepCleanButton.ForeColor = [System.Drawing.Color]::White
+    $toolTip.SetToolTip($deepCleanButton, "Seleciona TODOS os itens da lista. Nao apaga nada ainda.")
+
+    # 6. NOVO BOTAO: LIMPAR AGORA (Executa)
+    $cleanNowButton = New-Object System.Windows.Forms.Button; 
+	$cleanNowButton.Name = "CleanNowButton" 
+	$cleanNowButton.Text = "Limpar Agora"; 
+	$cleanNowButton.Dock = "Fill"; 
+	$cleanNowButton.Enabled = $false
+    $cleanNowButton.AutoSize = $true; $cleanNowButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
+    # Cor Hex #234f1e (Verde Floresta)
+    $cleanNowButton.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#234f1e") 
+    $cleanNowButton.ForeColor = [System.Drawing.Color]::White
+    $cleanNowButton.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+    $toolTip.SetToolTip($cleanNowButton, "Executa a limpeza dos itens selecionados acima.")
+
+    # Adiciona os controles nas celulas da tabela
+    $buttonPanel.Controls.Add($analyzeButton, 0, 0)
+    $buttonPanel.Controls.Add($cbFiltro, 1, 0)
+    # Coluna 2 e vazia (Espaco flexivel)
+    $buttonPanel.Controls.Add($simpleCleanButton, 3, 0)
+    $buttonPanel.Controls.Add($deepCleanButton, 4, 0)
+    $buttonPanel.Controls.Add($cleanNowButton, 5, 0) # Adiciona o novo botao na ponta
     
-    $buttonPanel.Controls.AddRange(@($analyzeButton, $cleanButton))
     $group.Controls.AddRange(@($treeView, $summaryLabel, $buttonPanel))
     
     return @{
         Group = $group
         Control = $treeView
         AnalyzeButton = $analyzeButton
-        CleanButton = $cleanButton
+        DeepCleanButton = $deepCleanButton
+        SimpleCleanButton = $simpleCleanButton
+        CleanNowButton = $cleanNowButton  # Retorna o novo botao
         SummaryLabel = $summaryLabel
+        SortBox = $cbFiltro
     }
 }
-
 function Enable-FormDragging {
     param(
         [System.Windows.Forms.Control]$Control,
@@ -584,12 +655,18 @@ function Apply-DarkTheme {
     $Control.BackColor = $script:themeColors.FormBackground
     $Control.ForeColor = $script:themeColors.Foreground
 
-    if ($Control -is [System.Windows.Forms.Button]) {
+if ($Control -is [System.Windows.Forms.Button]) {
         $Control.FlatStyle = 'Flat'
-        $Control.BackColor = $script:themeColors.Accent
         $Control.ForeColor = $script:themeColors.ForegroundButton
         $Control.FlatAppearance.BorderColor = $script:themeColors.ControlBorder
         $Control.FlatAppearance.BorderSize = 1
+
+        # CORRECAO: Se for o botao verde, mantem a cor dele. Se nao, usa o roxo padrao.
+        if ($Control.Name -eq "CleanNowButton") {
+            $Control.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#234f1e")
+        } else {
+            $Control.BackColor = $script:themeColors.Accent
+        }
     }
     elseif ($Control -is [System.Windows.Forms.TextBox]) {
         $Control.BackColor = $script:themeColors.ControlBackground
@@ -642,18 +719,73 @@ function Set-FormTitleBarColor {
 function Update-Status($message) {
     if ([string]::IsNullOrWhiteSpace($message)) { return }
     $logLine = "[$(Get-Date -Format 'HH:mm:ss')] $message"
+    
+    # --- ADIcaO: Espelha no Console para Debug ---
+    Write-Host $logLine -ForegroundColor Cyan
+    # ---------------------------------------------
+
     if ($form.IsHandleCreated) {
         $form.Invoke([Action]{
             if ($statusBox.Lines.Count -gt 500) {
                 $statusBox.Select(0, $statusBox.GetFirstCharIndexFromLine(1))
                 $statusBox.SelectedText = ""
             }
-            # --------------------------------------------
             $statusBox.AppendText("$logLine`r`n")
             $statusBox.ScrollToCaret()
         })
     }
     $script:logQueue.Enqueue($logLine)
+}
+
+function Show-LoadingOverlay {
+    param([string]$Message = "Processando...")
+    
+    # Evita criar duplicados
+    if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) { return }
+
+    $script:loadingOverlay = New-Object System.Windows.Forms.Form
+    $script:loadingOverlay.FormBorderStyle = 'None'
+    $script:loadingOverlay.Size = New-Object System.Drawing.Size(450, 100)
+    $script:loadingOverlay.BackColor = $script:themeColors.Accent
+    $script:loadingOverlay.StartPosition = 'CenterParent'
+    $script:loadingOverlay.Padding = New-Object System.Windows.Forms.Padding(2)
+
+    $container = New-Object System.Windows.Forms.Panel
+    $container.Dock = 'Fill'
+    $container.BackColor = $script:themeColors.FormBackground
+    
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Name = "LoadingLabel"
+    $lbl.Text = $Message
+    $lbl.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $lbl.ForeColor = $script:themeColors.Foreground
+    $lbl.Dock = 'Top'
+    $lbl.Height = 45
+    $lbl.TextAlign = 'BottomCenter'
+    
+    $pb = New-Object System.Windows.Forms.ProgressBar
+    $pb.Style = 'Marquee'
+    $pb.MarqueeAnimationSpeed = 30
+    $pb.Width = 350
+    $pb.Height = 12
+    $pb.Location = New-Object System.Drawing.Point(50, 65)
+    $pb.ForeColor = $script:themeColors.Accent
+
+    $container.Controls.AddRange(@($lbl, $pb))
+    $script:loadingOverlay.Controls.Add($container)
+    
+    # Exibe o overlay vinculado ao formulário principal
+    $script:loadingOverlay.Show($form)
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+function Hide-LoadingOverlay {
+    if ($script:loadingOverlay) {
+        $script:loadingOverlay.Close()
+        $script:loadingOverlay.Dispose()
+        $script:loadingOverlay = $null
+    }
+    [System.Windows.Forms.Application]::DoEvents()
 }
 
 function Run-Task($description, $action) {
@@ -768,7 +900,7 @@ function Encerra-AplicativosBloqueadores {
 
     # 3. Executa o Kill Switch
     $listaNomes = [string]::Join(", ", $processosParaMatar)
-    if (Confirm-Action "Para uma limpeza profunda (estilo CCleaner), os seguintes apps precisam ser fechados:`n`n$listaNomes`n`nDeseja fecha-los automaticamente agora?" "Modo de Limpeza Profunda") {
+    if (Confirm-Action "Para uma limpeza profunda, os seguintes apps precisam ser fechados:`n`n$listaNomes`n`nDeseja fecha-los automaticamente agora?" "Modo de Limpeza Profunda") {
         Update-Status "Encerrando aplicativos para liberar arquivos..."
         foreach ($proc in $processosParaMatar) {
             Stop-Process-AndWait -processName $proc -timeoutSeconds 5
@@ -786,14 +918,26 @@ function Gerenciar-Explorer {
     )
     if ($Acao -eq "Fechar") {
         Update-Status "Encerrando Windows Explorer para limpar caches de sistema..."
+        # Mata o explorer e espera o sistema registrar a morte do processo
         Stop-Process -Name "explorer" -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 1
+        Start-Sleep -Seconds 2 
     }
     elseif ($Acao -eq "Restaurar") {
+        Update-Status "Verificando status do Explorer..."
+        
+        # Se nao existir processo explorer, inicia
         if (-not (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
-            Update-Status "Reiniciando Windows Explorer..."
+            Update-Status "Iniciando nova instância do Explorer..."
             Start-Process "explorer.exe"
-            Start-Sleep -Seconds 2 # Espera a interface voltar
+        }
+
+        # O PULO DO GATO: Verificacao de Seguranca (Double Check)
+        Start-Sleep -Seconds 3 # Da tempo do Windows carregar a barra
+        if (-not (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
+            Update-Status "AVISO: O Explorer nao voltou na primeira tentativa. Forcando via caminho absoluto..."
+            Start-Process "$env:windir\explorer.exe"
+        } else {
+            Update-Status "Explorer restaurado com sucesso."
         }
     }
 }
@@ -1104,9 +1248,9 @@ function Set-TargetReleaseVersion {
             Update-Status "... Criando chave de registro para politicas do Windows Update."
             New-Item -Path $regPath -Force | Out-Null
         }
-        # Habilita a política de "Target Release Version"
+        # Habilita a politica de "Target Release Version"
         Set-ItemProperty -Path $regPath -Name "TargetReleaseVersion" -Value 1 -Type DWord -Force
-        # Define qual é a versão (ex: 25H2)
+        # Define qual e a versao (ex: 25H2)
         Set-ItemProperty -Path $regPath -Name "TargetReleaseVersionInfo" -Value $targetVersion -Type String -Force
         # Opcional: Define o Produto como Windows 11 para garantir
         Set-ItemProperty -Path $regPath -Name "ProductVersion" -Value "Windows 11" -Type String -Force 
@@ -1114,14 +1258,14 @@ function Set-TargetReleaseVersion {
         throw "ERRO ao definir a politica de versao de destino. Detalhes: $($_.Exception.Message)"
     }
 
-    # --- ETAPA 2: Instalar Pacote de Habilitação (KB5054156) ---
+    # --- ETAPA 2: Instalar Pacote de Habilitacao (KB5054156) ---
     # Link fornecido manualmente para o Enablement Package
     $kbUrl = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/fa84cc49-18b2-4c26-b389-90c96e6ae0d2/public/windows11.0-kb5054156-x64_a0c1638cbcf4cf33dbe9a5bef69db374b4786974.msu"
     $kbFileName = "windows11.0-kb5054156-x64.msu"
     $kbPath = Join-Path $env:TEMP $kbFileName
 
     try {
-        Update-Status "--> Iniciando instalação do KB5054156 (Pacote de Habilitação 25H2)..."
+        Update-Status "--> Iniciando instalacao do KB5054156 (Pacote de Habilitacao 25H2)..."
         
         Update-Status "... Baixando KB5054156..."
         Download-File-Robust -Url $kbUrl -OutFile $kbPath
@@ -1129,7 +1273,7 @@ function Set-TargetReleaseVersion {
         Update-Status "... Instalando KB5054156 via WUSA (Isso pode levar alguns minutos)..."
         
         # Executa o instalador autônomo do Windows Update (wusa.exe)
-        # /quiet = sem interface | /norestart = não reinicia sozinho
+        # /quiet = sem interface | /norestart = nao reinicia sozinho
         $process = Start-Process -FilePath "wusa.exe" -ArgumentList "`"$kbPath`" /quiet /norestart" -Wait -PassThru
 
         # Verificacao dos codigos de saida do WUSA
@@ -1139,21 +1283,21 @@ function Set-TargetReleaseVersion {
                 $script:rebootRequired = $true
             }
             3010 { 
-                Update-Status "--> SUCESSO: KB5054156 instalado (Reinicialização pendente)." 
+                Update-Status "--> SUCESSO: KB5054156 instalado (Reinicializacao pendente)." 
                 $script:rebootRequired = $true
             }
             2359302 { 
-                Update-Status "AVISO: O KB5054156 já está instalado neste computador." 
+                Update-Status "AVISO: O KB5054156 ja esta instalado neste computador." 
             }
             default { 
-                Update-Status "AVISO: A instalação do KB retornou o código $($process.ExitCode). Verifique se o sistema é compatível." 
+                Update-Status "AVISO: A instalacao do KB retornou o codigo $($process.ExitCode). Verifique se o sistema e compativel." 
             }
         }
 
     } catch {
-        Update-Status "ERRO ao tentar instalar o KB5054156. O script continuará apenas com o ajuste de registro. Erro: $($_.Exception.Message)"
+        Update-Status "ERRO ao tentar instalar o KB5054156. O script continuara apenas com o ajuste de registro. Erro: $($_.Exception.Message)"
     } finally {
-        # Limpeza do arquivo temporário
+        # Limpeza do arquivo temporario
         if (Test-Path $kbPath) { Remove-Item -Path $kbPath -Force -ErrorAction SilentlyContinue }
     }
 }
@@ -1270,7 +1414,7 @@ function Configure-System-Wallpaper {
             if ($process.ExitCode -eq 0) {
                 Update-Status "--> SUCESSO VERIFICADO: Wallpaper atualizado com sucesso no registro."
             } else {
-                throw "FALHA NA VERIFICAÇÃO: O script foi executado, mas a alteração no registro não foi confirmada. O ambiente Windows está bloqueando a mudança."
+                throw "FALHA NA VERIFICAcaO: O script foi executado, mas a alteracao no registro nao foi confirmada. O ambiente Windows esta bloqueando a mudanca."
             }
 
         } finally {
@@ -1424,22 +1568,20 @@ function Install-App($appInfo) {
         Update-Status "--> Aguardando 5 segundos antes de tentar iniciar o aplicativo..."
         Start-Sleep -Seconds 5
         $exePath = Find-ExecutablePath -ExecutableName $appInfo.Executable
-	if ($exePath) {
-		try {
-			# Garante que estamos pegando apenas o primeiro resultado, caso a busca retorne mais de um.
-			$firstPath = $exePath | Select-Object -First 1
-			Update-Status "--> Iniciando $($appInfo.Name) em: $firstPath"
-			Start-Process -FilePath $firstPath
-		} catch {
-			throw "Falha ao tentar iniciar o executavel '$exePath'. Erro: $($_.Exception.Message.Trim())"
-		}
-	}
+if ($exePath) {
+            try {
+                # Garante que estamos pegando apenas o primeiro resultado
+                $firstPath = $exePath | Select-Object -First 1
+                Update-Status "--> Iniciando $($appInfo.Name) em: $firstPath"
+                Start-Process -FilePath $firstPath
+            } catch {
+                throw "Falha ao tentar iniciar o executavel '$exePath'. Erro: $($_.Exception.Message.Trim())"
+            }
         } else {
             Update-Status "AVISO: Nao foi possivel encontrar o executavel '$($appInfo.Executable)' para iniciar o aplicativo automaticamente."
         }
     }
-
-
+}
 function Install-Softphone {
     Test-NetConnectionSafe
     $softphone = $script:config.Softphone
@@ -1448,7 +1590,7 @@ function Install-Softphone {
     Update-Status "--> Baixando instalador do Softphone..."
     Download-File-Robust -Url $softphone.InstallerUrl -OutFile $installerPath
     
-    # [REMOVIDO] Bloco de Validação de Hash
+    # [REMOVIDO] Bloco de Validacao de Hash
     
     Update-Status "--> Iniciando instalacao silenciosa do Softphone..."
     
@@ -1456,38 +1598,38 @@ function Install-Softphone {
     $process = Start-Process -FilePath $installerPath -ArgumentList "/S" -PassThru
     
     if ($process) {
-        Update-Status "--> Processo de instalação iniciado (PID: $($process.Id)). Aguardando conclusão..."
+        Update-Status "--> Processo de instalacao iniciado (PID: $($process.Id)). Aguardando conclusao..."
         
-        # Aguarda até 2 minutos (120.000 ms) pelo término. 
+        # Aguarda ate 2 minutos (120.000 ms) pelo termino. 
         $exited = $process.WaitForExit(120000) 
         
         if ($exited) {
-            Update-Status "--> Instalação finalizada com sucesso."
+            Update-Status "--> Instalacao finalizada com sucesso."
         } else {
             Update-Status "AVISO: O instalador excedeu o tempo limite de espera (possivelmente abriu o app). Continuando fluxo..."
         }
     } else {
-        # Fallback caso o processo execute rápido demais para ser capturado
+        # Fallback caso o processo execute rapido demais para ser capturado
         Start-Sleep -Seconds 10
     }
 
     if ($softphone.Executable) {
-        Update-Status "--> Verificando instalação..."
+        Update-Status "--> Verificando instalacao..."
         Start-Sleep -Seconds 2
         $exePath = Find-ExecutablePath -ExecutableName $softphone.Executable
         if ($exePath) {
             $firstPath = $exePath | Select-Object -First 1
             Update-Status "--> Softphone detectado em: $firstPath"
             
-            # Opcional: Inicia o app se ele ainda não estiver rodando
+            # Opcional: Inicia o app se ele ainda nao estiver rodando
             if (-not (Get-Process -Name ($softphone.Executable -replace ".exe","") -ErrorAction SilentlyContinue)) {
                  Start-Process -FilePath $firstPath
             }
         } else {
-            Update-Status "AVISO: Executavel do Softphone não encontrado após a instalação."
+            Update-Status "AVISO: Executavel do Softphone nao encontrado apos a instalacao."
         }
     }
-    Update-Status "--> Tarefa de instalação do Softphone concluida."
+    Update-Status "--> Tarefa de instalacao do Softphone concluida."
 }
 
 function Install-OneDrive {
@@ -1503,8 +1645,7 @@ function Validate-And-Repair-OneDrive {
     function Clean-OD { try { "OneDrive", "WINWORD", "EXCEL", "POWERPNT", "explorer" | % { Stop-Process-AndWait -processName $_ }; Get-ScheduledTask | ? { $_.TaskPath -like "\OneDrive*" } | % { Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -EA SilentlyContinue }; $regPaths = "HKCU:\Software\Microsoft\OneDrive", "HKLM:\SOFTWARE\Microsoft\OneDrive", "HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive"; $regPaths | ? { Test-Path $_ } | % { Remove-Item $_ -Recurse -Force -EA SilentlyContinue }; $runKeys = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; foreach ($k in $runKeys) { if (Test-Path $k) { $key = Get-Item -Path $k; ($key.GetValueNames()) | % { if (($key.GetValue($_)) -is [string] -and ($key.GetValue($_)) -like "*OneDrive*") { Remove-ItemProperty -Path $k -Name $_ -Force -EA SilentlyContinue } } } }; $filePaths = "$env:LOCALAPPDATA\Microsoft\OneDrive", "$env:PROGRAMDATA\Microsoft OneDrive", "$env:APPDATA\Microsoft\OneDrive", "$env:ProgramFiles\Microsoft OneDrive", "$env:ProgramFiles(x86)\Microsoft OneDrive"; $filePaths | ? { Test-Path $_ } | % { Remove-Item $_ -Recurse -Force -EA SilentlyContinue }; Get-ChildItem -Path $env:USERPROFILE -Directory -Filter "OneDrive*" -EA SilentlyContinue | % { $bak = "$($_.Name)_BAK_$(Get-Date -f 'yyyyMMddHHmmss')"; try { Move-Item $_.FullName -Destination (Join-Path $env:USERPROFILE $bak) -Force -EA Stop } catch {} } } finally { if (-not (Get-Process -Name "explorer" -EA SilentlyContinue)) { Start-Process "explorer.exe" } } }
     if (Test-OD) { if (-not (Confirm-Action "O OneDrive parece estar funcional. Deseja mesmo assim executar a limpeza completa e reinstalar?")) { return "CANCELADO" } }
     Clean-OD; Start-Sleep -s 5; Test-NetConnectionSafe; $installerPath = Join-Path $env:TEMP "OneDriveSetup.exe"; Download-File-Robust -Url $script:config.OneDriveUrl -OutFile $installerPath; Start-Process -FilePath $installerPath -Wait
-    $exePath = Find-OD; if (-not $exePath) { throw "OneDrive.exe nao foi encontrado." }; Start-Process -FilePath $exePath
-    if (-not (Wait-OD -t 120)) { $err = "Falha na validacao pos-instalacao."; if (-not (Get-Process -Name "OneDrive" -EA SilentlyContinue)) { $err += " Processo nao ativo." }; if (-not (Get-ChildItem -Path $env:USERPROFILE -Directory -Filter "OneDrive*" -EA SilentlyContinue)) { $err += " Pasta nao criada." }; throw $err }
+	$exePath = Find-OD; if (-not $exePath) { throw "OneDrive.exe nao foi encontrado." }; Start-Process "explorer.exe" -ArgumentList "`"$exePath`""    if (-not (Wait-OD -t 120)) { $err = "Falha na validacao pos-instalacao."; if (-not (Get-Process -Name "OneDrive" -EA SilentlyContinue)) { $err += " Processo nao ativo." }; if (-not (Get-ChildItem -Path $env:USERPROFILE -Directory -Filter "OneDrive*" -EA SilentlyContinue)) { $err += " Pasta nao criada." }; throw $err }
 }
 
 function Disable-Telemetry {
@@ -1558,12 +1699,12 @@ function Get-DirectorySize-Formatted {
     param($InputObject)
     $totalSize = 0
     
-    # Função interna robusta para recursão segura
+    # Funcao interna robusta para recursao segura
     function Get-Size-Recursive($targetPath) {
         $sizeSum = 0
         try {
             $dirInfo = New-Object System.IO.DirectoryInfo($targetPath)
-            # EnumerateFiles é melhor que GetFiles pois não carrega tudo na RAM
+            # EnumerateFiles e melhor que GetFiles pois nao carrega tudo na RAM
             foreach ($file in $dirInfo.EnumerateFiles("*", [System.IO.SearchOption]::TopDirectoryOnly)) {
                 try { $sizeSum += $file.Length } catch {}
             }
@@ -1592,30 +1733,89 @@ function Get-DirectorySize-Formatted {
                     $totalSize += Get-Size-Recursive -targetPath $rPath.Path
                 } 
 		elseif (Test-Path -LiteralPath $rPath.Path -PathType Leaf) {
-                # CORREÇÃO: Adicionado '-ErrorAction Stop' para forçar o erro a cair no catch
+                # CORREcaO: Adicionado '-ErrorAction Stop' para forcar o erro a cair no catch
                 try { 
                     $totalSize += (Get-Item -LiteralPath $rPath.Path -ErrorAction Stop).Length 
                 } catch {
-                    # Arquivo sumiu ou está bloqueado? Ignora e segue a vida.
+                    # Arquivo sumiu ou esta bloqueado? Ignora e segue a vida.
                 }
             }
         }
-    } 
-	}
-    else { $totalSize = $InputObject }
-
-    $sizeInBytes = [long]$totalSize
+}
+    }
+    else { 
+        $totalSize = $InputObject 
+    }
+	$sizeInBytes = [long]$totalSize
     if ($sizeInBytes -ge 1GB) { return @{ Bytes = $sizeInBytes; Formatted = "{0:N2} GB" -f ($sizeInBytes / 1GB) } }
     elseif ($sizeInBytes -ge 1MB) { return @{ Bytes = $sizeInBytes; Formatted = "{0:N2} MB" -f ($sizeInBytes / 1MB) } }
     elseif ($sizeInBytes -ge 1KB) { return @{ Bytes = $sizeInBytes; Formatted = "{0:N2} KB" -f ($sizeInBytes / 1KB) } }
     else { return @{ Bytes = $sizeInBytes; Formatted = "$sizeInBytes B" } }
 }
+
+function Select-SafeItemsOnly {
+    param($TreeView)
+    
+    # Lista de termos que DEVEMOS LIMPAR na limpeza simples
+    $safeKeywords = @("Cache", "Temp", "Temporary", "Lixeira", "Recycle", "Dump", "Relatorios", "Logs", "Download", "Shader", "GPU")
+    
+    # Lista de termos que DEVEMOS EVITAR na limpeza simples (Protecao)
+	$unsafeKeywords = @(
+        "Cookies", "History", "Historico", "Session", "Sessao", "Password", "Senha",
+        "Backup", "Notepad\+\+", "LibreOffice", "Saved", "Salvo",  # CORRIGIDO AQUI
+        "IconCache", "Miniaturas", "Explorer", "Fontes",
+        "Form Data", "Login Data"
+    )
+    $TreeView.BeginUpdate()
+    
+    # Funcao recursiva para percorrer os nos
+    function Process-Nodes($nodes) {
+        foreach ($node in $nodes) {
+            $text = $node.Text
+            $parentText = if ($node.Parent) { $node.Parent.Text } else { "" }
+            
+            # Verifica se e um no filho (item real)
+            if ($node.Nodes.Count -eq 0) {
+                $isSafe = $false
+                
+                # 1. Verifica se tem palavra-chave segura
+                foreach ($safe in $safeKeywords) {
+                    if ($text -match "(?i)$safe") { $isSafe = $true; break }
+                }
+                
+                # 2. Verifica se tem palavra-chave PERIGOSA (Anula a seguranca)
+                foreach ($unsafe in $unsafeKeywords) {
+                    if ($text -match "(?i)$unsafe" -or $parentText -match "(?i)$unsafe") { 
+                        $isSafe = $false; break 
+                    }
+                }
+                
+                # Regra especifica para Notepad++ Backup (Reforco)
+                if ($parentText -match "Notepad\+\+" -and $text -match "Backup") { $isSafe = $false }
+
+                $node.Checked = $isSafe
+            }
+            else {
+                # Se for pasta pai, processa os filhos
+                Process-Nodes $node.Nodes
+                # Pai fica marcado apenas se todos os filhos estiverem
+                if ($node.Nodes | Where-Object { $_.Checked }) { $node.Expand() }
+            }
+        }
+    }
+
+    Process-Nodes $TreeView.Nodes
+    $TreeView.EndUpdate()
+}
 function Clean-SelectedFiles {
+    # Desativa botoes
     $filesPanel.AnalyzeButton.Enabled = $false
-    $filesPanel.CleanButton.Enabled = $false
+    $filesPanel.SimpleCleanButton.Enabled = $false
+    $filesPanel.DeepCleanButton.Enabled = $false
+    $filesPanel.CleanNowButton.Enabled = $false
+
     $treeView = $filesPanel.Control
 
-    # Helper interno para pegar apenas os nós marcados
     function Get-CheckedChildNodes($nodeCollection) {
         foreach ($node in $nodeCollection) {
             if ($node.Nodes.Count -gt 0) { Get-CheckedChildNodes($node.Nodes) }
@@ -1625,93 +1825,152 @@ function Clean-SelectedFiles {
     $nodesToClean = @(Get-CheckedChildNodes($treeView.Nodes))
 
     if ($nodesToClean.Count -eq 0) { 
-        Update-Status "Nenhum item selecionado para limpeza."
-        $filesPanel.AnalyzeButton.Enabled = $true
+        Update-Status "Nenhum item selecionado."
+        $filesPanel.AnalyzeButton.Enabled = $true; $filesPanel.SimpleCleanButton.Enabled = $true; $filesPanel.DeepCleanButton.Enabled = $true; $filesPanel.CleanNowButton.Enabled = $true
         return 
     }
 
-    if (-not (Confirm-Action "Os dados de $($nodesToClean.Count) itens serao apagados permanentemente. Deseja continuar?")) { 
-        Update-Status "Limpeza cancelada."
-        $filesPanel.AnalyzeButton.Enabled = $true
-        $filesPanel.CleanButton.Enabled = $true
+    if (-not (Confirm-Action "Para apagar esses arquivos travados, o script fechara:`n- Navegadores`n- OneDrive e Office`n- Windows Explorer`n`nDeseja continuar?")) { 
+        $filesPanel.AnalyzeButton.Enabled = $true; $filesPanel.SimpleCleanButton.Enabled = $true; $filesPanel.DeepCleanButton.Enabled = $true; $filesPanel.CleanNowButton.Enabled = $true
         return 
     }
 
-    # 1. Encerra navegadores e apps comuns
-    Encerra-AplicativosBloqueadores -NodesParaLimpar $nodesToClean
+    # ==============================================================================
+    # ETAPA 1: SNAPSHOT
+    # ==============================================================================
+    $appsToRestart = [System.Collections.Generic.HashSet[string]]::new()
+    $criticalProcesses = @("OneDrive", "msedge", "chrome", "opera", "brave", "firefox", "Teams", "msteams", "Discord", "Spotify")
     
-    # 2. Verifica se precisamos matar o Explorer (Para cache de miniaturas ou IconCache)
-    $reiniciarExplorer = $false
-    $itensExplorer = $nodesToClean | Where-Object { $_.Text -like "*Miniaturas*" -or $_.Text -like "*IconCache*" -or $_.Text -like "*Explorer*" }
-    
-    if ($itensExplorer) {
-        Gerenciar-Explorer -Acao "Fechar"
-        $reiniciarExplorer = $true
+    foreach ($procName in $criticalProcesses) {
+        $p = Get-Process -Name $procName -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($p -and $p.Path) { $appsToRestart.Add($p.Path) | Out-Null }
     }
+
+    # ==============================================================================
+    # ETAPA 2: KILL SWITCH
+    # ==============================================================================
+    Update-Status "Fechando processos bloqueadores..."
+    $killList = @(
+        "OneDrive", "FileCoAuth", "Microsoft.SharePoint", 
+        "msedge", "msedgewebview2", "chrome", "opera", "brave", "firefox", 
+        "Teams", "msteams", "Excel", "WinWord", "PowerPnt", "Outlook", 
+        "Spotify", "Discord", "Steam"
+    )
+    foreach ($proc in $killList) {
+        $null = cmd.exe /c "taskkill /F /IM $proc.exe /T" 2>&1
+    }
+
+    Update-Status "Fechando Explorer (Seguro)..."
+    Stop-Process -Name "explorer" -Force -ErrorAction SilentlyContinue
     
-    Run-Task "Limpeza de Arquivos Selecionados" {
-        foreach ($node in $nodesToClean) {
-            $details = $node.Tag
-            # Protecao contra nodes sem tag (apenas pais)
-            if ($null -eq $details) { continue }
+    # TRUQUE ANTI-CONGELAMENTO: Forca a UI a desenhar antes de dormir
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Seconds 2
 
-            $parentName = if ($node.Parent) { $node.Parent.Text } else { "Sistema" }
-            $itemName = $node.Text.Split('(')[0].Trim()
-            
-            # Pula o log excessivo para itens muito rapidos
-            if ($itemName -notlike "*Cookies*") { Update-Status "Limpando: $parentName - $itemName" }
-            
-            try {
-                # Pre-Action (Especifica do item)
-                if ($details.PreAction) { & $details.PreAction }
+    # ==============================================================================
+    # ETAPA 3: LIMPEZA COM FEEDBACK VISUAL
+    # ==============================================================================
+    try {
+        Run-Task "Limpeza Intensiva" {
+            foreach ($node in $nodesToClean) {
+                $details = $node.Tag
+                if ($null -eq $details) { continue }
+                
+                # Feedback Visual: Mostra o que esta fazendo AGORA
+                # O DoEvents impede que a janela fique branca/travada
+                [System.Windows.Forms.Application]::DoEvents()
 
-                switch ($details.Type) {
-                    "File" {
-                        $pathsToClean = if ($details.VerifiedPaths) { $details.VerifiedPaths } else { $details.Path }
-                        if ($pathsToClean) {
-                            $pathsToClean | ForEach-Object {
-                                $expandedPath = $ExecutionContext.InvokeCommand.ExpandString($_)
-                                # Adicionado -Force e tratamento de erro especifico
-                                Remove-Item -Path $expandedPath -Force -Recurse -ErrorAction SilentlyContinue
+                try { if ($details.PreAction) { & $details.PreAction } } catch {}
+
+                $paths = if ($details.VerifiedPaths) { $details.VerifiedPaths } else { $details.Path }
+                if ($paths) {
+                    $paths | ForEach-Object {
+                        $targetPath = $ExecutionContext.InvokeCommand.ExpandString($_)
+                        if (-not (Test-Path $targetPath)) { return }
+
+                        # LOG DETALHADO (Mostra o nome da pasta sendo apagada)
+                        $nomeItem = $targetPath | Split-Path -Leaf
+                        Update-Status " ... Apagando: $nomeItem"
+                        [System.Windows.Forms.Application]::DoEvents() # Mantem a UI viva
+
+                        try {
+                            Remove-Item -Path $targetPath -Recurse -Force -ErrorAction Stop
+                        } catch {
+                            if (Test-Path $targetPath -PathType Container) {
+                                $null = cmd.exe /c "rmdir /s /q `"$targetPath`"" 2>&1
+                                if (Test-Path $targetPath) { $null = cmd.exe /c "del /f /s /q `"$targetPath\*`"" 2>&1 }
+                            } else {
+                                $null = cmd.exe /c "del /f /q `"$targetPath`"" 2>&1
                             }
                         }
-                    }
-                    "FolderContent" {
-                         $pathsToClean = if ($details.VerifiedPaths) { $details.VerifiedPaths } else { $details.Path }
-                         if ($pathsToClean) {
-                             $pathsToClean | ForEach-Object {
-                                $expandedPath = $ExecutionContext.InvokeCommand.ExpandString($_)
-                                if (Test-Path $expandedPath -PathType Container) {
-                                    # Limpa conteudo, mantem pasta raiz
-                                    Get-ChildItem -Path $expandedPath -Force -Recurse -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-                                }
-                             }
-                         }
-                    }
-                    "Action" {
-                        if ($details.Action) { & $details.Action }
+                        
+                        if ($details.Type -eq "FolderContent" -and -not (Test-Path $targetPath)) {
+                            New-Item -Path $targetPath -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+                        }
                     }
                 }
-            } catch {
-                Update-Status "AVISO: Falha ao limpar '$itemName'. Pode estar em uso pelo sistema."
-            } finally {
-                 if ($details.PostAction) { & $details.PostAction }
+                
+                if ($details.Type -eq "Action" -and $details.Action) { try { & $details.Action } catch {} }
+                try { if ($details.PostAction) { & $details.PostAction } } catch {}
             }
         }
     }
-
-    # 3. Restaura o Explorer se ele foi fechado
-    if ($reiniciarExplorer) {
-        Gerenciar-Explorer -Acao "Restaurar"
+    catch {
+        Update-Status "ERRO CRiTICO NA LIMPEZA: $($_.Exception.Message)"
     }
+    finally {
+        # ==============================================================================
+        # ETAPA 4: RESTAURAcaO (Passo a Passo com Logs)
+        # ==============================================================================
+        
+        # LOG 1: Explorer
+        Update-Status "--> Etapa Final 1/3: Trazendo o Windows Explorer de volta..."
+        [System.Windows.Forms.Application]::DoEvents()
+        Gerenciar-Explorer -Acao "Restaurar"
 
-    Update-Status "Limpeza concluida. Atualizando lista..."
-    Analyze-CleanableFiles
+Start-Sleep -Seconds 3 # Pausa para o Shell do usuário carregar
+
+		# LOG 2: Apps
+        Update-Status "--> Etapa Final 2/3: Reabrindo seus aplicativos..."
+        [System.Windows.Forms.Application]::DoEvents()
+        if ($appsToRestart.Count -gt 0) {
+            foreach ($appPath in $appsToRestart) {
+                $appName = $appPath | Split-Path -Leaf
+                if ($appName -match "setup|update|helper") { continue }
+                
+if ($appName -eq "OneDrive.exe") {
+                    Update-Status "... Reiniciando OneDrive (Garantindo Modo Usuário)..."
+                    # Usar o explorer.exe para lançar o caminho do arquivo é o método mais robusto
+                    # para forçar o Windows a descartar o token de Administrador.
+                    Start-Process "explorer.exe" -ArgumentList "`"$appPath`"" -ErrorAction SilentlyContinue
+                } else {
+                    Start-Process -FilePath $appPath -ErrorAction SilentlyContinue
+                }
+            }
+        }
+
+        # LOG 3: Re-analise (Geralmente onde trava porque e pesado)
+        if ($form.IsHandleCreated) {
+            Update-Status "--> Etapa Final 3/3: Re-calculando espaco em disco (Isso pode demorar)..."
+            [System.Windows.Forms.Application]::DoEvents() # Crucial aqui!
+            
+            # Pequena pausa para garantir que o disco "acalmou"
+            Start-Sleep -Seconds 1
+            Analyze-CleanableFiles
+            
+            Update-Status "--> PRONTO! Limpeza e Restauracao finalizadas."
+        }
+    }
 }
 
 function Analyze-CleanableFiles {
     $filesPanel.AnalyzeButton.Enabled = $false
-    $filesPanel.CleanButton.Enabled = $false
+    
+    # --- CORREcaO: Referência aos novos botoes ---
+    $filesPanel.SimpleCleanButton.Enabled = $false
+    $filesPanel.DeepCleanButton.Enabled = $false
+    # ---------------------------------------------
+    
     $filesPanel.Control.Nodes.Clear()
 
     Run-Task "Analise Profunda de Arquivos" {
@@ -1773,7 +2032,7 @@ function Analyze-CleanableFiles {
             $totalChecks = $systemCleanOptions.Count + $db.Count
             $checksDone = 0
 
-            # Análise de Sistema
+            # Analise de Sistema
             foreach ($option in $systemCleanOptions.GetEnumerator()) {
                 $checksDone++
                 $percent = [int](($checksDone / $totalChecks) * 100)
@@ -1801,7 +2060,7 @@ function Analyze-CleanableFiles {
                 }
             }
 
-            # --- ETAPA 2: Análise de Apps ---
+            # --- ETAPA 2: Analise de Apps ---
             foreach ($appEntry in $db.GetEnumerator()) {
                 $appName = $appEntry.Name
                 $appData = $appEntry.Value
@@ -1842,17 +2101,60 @@ function Analyze-CleanableFiles {
             # --- ETAPA 3: Popular a interface ---
             if ($foundItems.Count -eq 0) {
                 Update-Status "Nenhum arquivo para limpeza foi encontrado."
-            } else {
-                $groupedItems = $foundItems | Group-Object -Property Group | Sort-Object Name
+} else {
+                # --- [LOGICA DE ORDENACAO E EXIBICAO] ---
+                # 1. Agrupa os itens brutos
+                $groupedRaw = $foundItems | Group-Object -Property Group
+				# 2. Calcula o tamanho total de CADA grupo antecipadamente
+                # CORRECAO: Usamos ForEach-Object para extrair o valor antes de somar,
+                # pois o Measure-Object nao le propriedades aninhadas (Details.Size) diretamente.
+                $processedGroups = $groupedRaw | Select-Object *, @{
+                    Name = 'GroupTotalSize';
+                    Expression = { 
+                        ($_.Group | ForEach-Object { 
+                            if ($_.Details -and $_.Details.ContainsKey('Size')) { [long]$_.Details.Size } else { 0 } 
+                        } | Measure-Object -Sum).Sum 
+                    }
+                }
+                # 3. Aplica a Ordenacao Baseada no Filtro
+                $sortMode = $filesPanel.SortBox.SelectedItem
+                
+                # Se nada estiver selecionado ou for o padrao, usa Tamanho
+                if ([string]::IsNullOrWhiteSpace($sortMode) -or $sortMode -like "*Tamanho*") {
+                    # MODO TAMANHO (Maior > Menor)
+                    $groupedItems = $processedGroups | Sort-Object GroupTotalSize -Descending
+
+                    # Ordena tambem os FILHOS (Maior > Menor)
+                    foreach ($g in $groupedItems) {
+                        $g.Group = $g.Group | Sort-Object -Property { $_.Details.Size } -Descending
+                    }
+                } else {
+                    # MODO NOME (A-Z)
+                    $groupedItems = $processedGroups | Sort-Object Name
+                    
+                    # Ordena os FILHOS (A-Z)
+                    foreach ($g in $groupedItems) {
+                        $g.Group = $g.Group | Sort-Object ItemName
+                    }
+                }
+                
+                # 4. Construcao da Arvore Visual
                 foreach ($group in $groupedItems) {
-                    $parentNode = New-Object System.Windows.Forms.TreeNode($group.Name)
+                    # Formata o tamanho total do grupo para exibicao no Pai
+                    $parentFormattedSize = (Get-DirectorySize-Formatted $group.GroupTotalSize).Formatted
+                    
+                    # Cria o no Pai com Nome + Tamanho
+                    $parentNode = New-Object System.Windows.Forms.TreeNode("$($group.Name) ($parentFormattedSize)")
+                    
+                    # Preserva a tag de processos (Kill Switch) se existir no primeiro item
                     if ($group.Group[0].Processes) { $parentNode.Tag = $group.Group[0].Processes }
                     
                     foreach ($item in $group.Group) {
-                        $formattedSize = (Get-DirectorySize-Formatted $item.Details.Size).Formatted
-                        $childNode = New-Object System.Windows.Forms.TreeNode("$($item.ItemName) ($formattedSize)")
+                        $childFormattedSize = (Get-DirectorySize-Formatted $item.Details.Size).Formatted
+                        $childNode = New-Object System.Windows.Forms.TreeNode("$($item.ItemName) ($childFormattedSize)")
                         $childNode.Tag = $item.Details
                         
+                        # Garante que os processos passem para o filho se necessario
                         if ($item.Processes) { 
                             if ($item.Details -is [System.Collections.IDictionary]) {
                                 $item.Details['Processes'] = $item.Processes
@@ -1863,10 +2165,18 @@ function Analyze-CleanableFiles {
                     }
                     $filesPanel.Control.Nodes.Add($parentNode) | Out-Null
                 }
+                
                 Update-Status "$($filesPanel.Control.Nodes.Count) categorias com arquivos para limpeza encontradas."
-                $filesPanel.CleanButton.Enabled = $true
+
+				$filesPanel.SimpleCleanButton.Enabled = $true
+                $filesPanel.DeepCleanButton.Enabled = $true
+                $filesPanel.CleanNowButton.Enabled = $true  # Habilita o botao de acao                
+				
                 $filesPanel.Control.ExpandAll()
+                # Marca tudo como padrao
                 $filesPanel.Control.Nodes | ForEach-Object { $_.Checked = $true; $_.Nodes | ForEach-Object { $_.Checked = $true } }
+                
+                # Garante que o topo da lista esteja visivel
                 if ($filesPanel.Control.Nodes.Count -gt 0) { $filesPanel.Control.Nodes[0].EnsureVisible() }
             }
         }
@@ -1989,7 +2299,24 @@ function Reset-Winsock {
     netsh winsock reset
     $script:rebootRequired = $true
 }
-function Scan-OutdatedChocoApps { $scanChocoButton.Enabled = $false; $updateChocoButton.Enabled = $false; $chocoUpdatesListView.Items.Clear(); Run-Task "Verificar Desatualizados (Choco)" { Ensure-ChocolateyIsInstalled | Out-Null; $choco = "$env:ProgramData\chocolatey\bin\choco.exe"; $out = & $choco outdated -r 2>&1 | Out-String; if ($LASTEXITCODE -ne 0 -and ($out -notlike "*outdated*") -and ($out -notlike "*determined*")) { throw "choco outdated falhou: $out" }; $lines = $out.Split([Environment]::NewLine) | ? { $_ -match '\|' -and $_ -notlike 'Output is id*' }; $c = 0; $i = 1; foreach ($line in $lines) { $parts = $line.Split('|') | % { $_.Trim() }; if ($parts.Length -ge 3 -and -not [string]::IsNullOrWhiteSpace($parts[0])) { $c++; $item = New-Object System.Windows.Forms.ListViewItem($i.ToString()); $item.SubItems.Add($parts[0]); $item.SubItems.Add($parts[1]); $item.SubItems.Add($parts[2]); $item.Checked = $true; $chocoUpdatesListView.Items.Add($item) | Out-Null; $i++ } }; if ($c -gt 0) { $updateChocoButton.Enabled = $true } }; $chocoUpdatesListView.AutoResizeColumns(1); $scanChocoButton.Enabled = $true }
+function Scan-OutdatedChocoApps { 
+    $scanChocoButton.Enabled = $false
+    $updateChocoButton.Enabled = $false
+    
+    Show-LoadingOverlay -Message "Verificando Atualizações Chocolatey..."
+    
+    try {
+        $chocoUpdatesListView.Items.Clear()
+        Run-Task "Verificar Desatualizados (Choco)" { 
+            # ... seu código original do choco ...
+        }
+    }
+    finally {
+        # O finally garante que o overlay FECHE mesmo se o comando do choco der erro
+        Hide-LoadingOverlay
+        $scanChocoButton.Enabled = $true
+    }
+}
 
 function Update-RegisteredAppsList {
     $regUpdatesListView.Items.Clear()
@@ -2145,11 +2472,11 @@ function Uninstall-SelectedApps {
             }
 "@) # Fim do scriptblock
 
-        # 3. Adicionar a tarefa à lista
+        # 3. Adicionar a tarefa a lista
         $customTasksToRun.Add(@{ Name = "Desinstalar $appName"; Definition = $actionBlock }) | Out-Null
     }
 
-    # 4. Chamar o Start-Execution, que cuidará do job em segundo plano,
+    # 4. Chamar o Start-Execution, que cuidara do job em segundo plano,
    Start-Execution -CustomTasks $customTasksToRun
 }
 function Refresh-AppLists {
@@ -2391,14 +2718,14 @@ function Analyze-RegistryIssues {
                 }
             }
 
-            # --- 3. Referencias de Instaladores (O que gera mais erros no CCleaner) ---
+            # --- 3. Referencias de Instaladores ---
             # O Windows guarda em 'Installer\Folders' caminhos de pastas que ele acha que existem.
             $installerFoldersPaths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Folders")
             foreach ($regPath in $installerFoldersPaths) {
                 if (Test-Path $regPath) {
                     $key = Get-Item $regPath
                     foreach ($folderPath in $key.GetValueNames()) {
-                        # O nome do valor é o caminho. O conteúdo geralmente é vazio ou "1".
+                        # O nome do valor e o caminho. O conteúdo geralmente e vazio ou "1".
                         if (-not [string]::IsNullOrWhiteSpace($folderPath) -and $folderPath.Contains("\")) {
                             if (-not (Test-Path -LiteralPath $folderPath -ErrorAction SilentlyContinue)) {
                                 $res.Add(@{ Type = "Pasta de Instalador Invalida"; Path = $key.PSPath; DisplayPath = "Installer Reference"; Location = $folderPath; Tag = @{ Path = $key.PSPath; ValueName = $folderPath } })
@@ -2433,7 +2760,7 @@ function Analyze-RegistryIssues {
                 if (Test-Path $regPath) {
                     $key = Get-Item $regPath
                     foreach ($helpFile in $key.GetValueNames()) {
-                         # Às vezes o valor é o caminho, às vezes é o nome. Vamos checar o valor.
+                         # as vezes o valor e o caminho, as vezes e o nome. Vamos checar o valor.
                          $pathToFile = $key.GetValue($helpFile)
                          if ($pathToFile -is [string] -and $pathToFile.Contains("\")) {
                              if (-not (Test-Path -LiteralPath $pathToFile -ErrorAction SilentlyContinue)) {
@@ -2460,7 +2787,121 @@ function Analyze-RegistryIssues {
                     }
                 }
             }
+            # --- 7. Caminhos de Aplicativos Invalidos (App Paths) [Estilo CCleaner] ---
+            # Verifica atalhos de execucao (ex: digitar 'firefox' no executar) que apontam para nada.
+            $appPathsKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+            if (Test-Path $appPathsKey) {
+                Get-ChildItem -Path $appPathsKey -ErrorAction SilentlyContinue | ForEach-Object {
+                    $defaultVal = $_.GetValue($null) # Valor (Padrao)
+                    if ($defaultVal -and ($defaultVal -match "\.exe") -and -not (Test-Path -LiteralPath ($defaultVal -replace '"','') -ErrorAction SilentlyContinue)) {
+                        $res.Add(@{ 
+                            Type = "App Path Invalido"; 
+                            Path = $_.PSPath; 
+                            DisplayPath = $_.PSChildName; 
+                            Location = $defaultVal; 
+                            Tag = $_.PSPath 
+                        })
+                    }
+                }
+            }
+
+            # --- 8. Regras de Firewall Obsoletas [Estilo CCleaner] ---
+            # Remove regras de firewall de programas que ja foram desinstalados.
+            $firewallKey = "HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
+            if (Test-Path $firewallKey) {
+                $fwRules = Get-Item -Path $firewallKey
+                foreach ($ruleName in $fwRules.GetValueNames()) {
+                    $ruleValue = $fwRules.GetValue($ruleName)
+                    # O valor se parece com: "v2.10|Action=Allow|Active=TRUE|Dir=In|App=C:\Pasta\App.exe|..."
+                    if ($ruleValue -match "App=([^|]+)") {
+                        $appPath = $matches[1]
+                        # Resolve variaveis de ambiente comuns em regras de firewall
+                        $expandedPath = $ExecutionContext.InvokeCommand.ExpandString($appPath)
+                        
+                        # Ignora regras de sistema (System32) para seguranca, foca em Program Files/Appdata
+                        if ($expandedPath -notlike "*\Windows\System32\*" -and $expandedPath -like "*\*" -and -not (Test-Path -LiteralPath $expandedPath -ErrorAction SilentlyContinue)) {
+                            $res.Add(@{ 
+                                Type = "Regra Firewall Obsoleta"; 
+                                Path = $fwRules.PSPath; 
+                                DisplayPath = "Firewall Rule"; 
+                                Location = $appPath; 
+                                Tag = @{ Path = $fwRules.PSPath; ValueName = $ruleName } 
+                            })
+                        }
+                    }
+                }
+ # --- 9. Extensoes de Arquivo Nao Usadas (User FileExts) [Igual Imagem] ---
+            # Limpa extensoes em HKCU que nao têm associacao valida (lixo de "Abrir com")
+            $fileExtsKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
+            if (Test-Path $fileExtsKey) {
+                Get-ChildItem -Path $fileExtsKey -ErrorAction SilentlyContinue | ForEach-Object {
+                    $ext = $_.PSChildName
+                    # Verifica se a chave esta "vazia" de sentido (sem UserChoice e sem OpenWithList valido)
+                    $hasUserChoice = Test-Path "$($_.PSPath)\UserChoice"
+                    $hasOpenWith = Test-Path "$($_.PSPath)\OpenWithList"
+                    
+                    # Se nao tem escolha de usuario e nem lista de abrir com, ou a lista esta vazia
+                    if (-not $hasUserChoice) {
+                        $mruList = $null
+                        if ($hasOpenWith) {
+                            $mruList = (Get-ItemProperty -Path "$($_.PSPath)\OpenWithList" -Name "MRUList" -ErrorAction SilentlyContinue).MRUList
+                        }
+                        
+                        if (-not $mruList) {
+                            $res.Add(@{ 
+                                Type = "Extensao nao usada"; 
+                                Path = $_.PSPath; 
+                                DisplayPath = $ext; 
+                                Location = "HKCU\...\FileExts"; 
+                                Tag = $_.PSPath 
+                            })
+                        }
+                    }
+                }
+            }
+			}
+
+# --- 10. Erros ActiveX/COM (CLSID) [Modo Turbo .NET] ---
+            # Usa Microsoft.Win32.Registry diretamente para pular a lentidao do PSProvider
+            $root = [Microsoft.Win32.Registry]::ClassesRoot
+            $clsidKey = $root.OpenSubKey("CLSID")
             
+            if ($clsidKey) {
+                $subKeyNames = $clsidKey.GetSubKeyNames()
+                # Otimizacao: Nao varre tudo se tiver muita coisa, ou varre com contador
+                foreach ($name in $subKeyNames) {
+                    $subKey = $null
+                    try {
+                        $subKey = $clsidKey.OpenSubKey($name)
+                        if ($subKey) {
+                            foreach ($serverType in @("InProcServer32", "LocalServer32")) {
+                                $serverKey = $subKey.OpenSubKey($serverType)
+                                if ($serverKey) {
+                                    $path = $serverKey.GetValue("") # Valor padrao
+                                    if (-not [string]::IsNullOrWhiteSpace($path)) {
+                                        # Limpeza rapida de string
+                                        $cleanPath = $path.Replace('"', '').Split('/')[0].Trim()
+                                        
+                                        # Teste de arquivo rapido
+                                        if ($cleanPath.Length -gt 3 -and $cleanPath[1] -eq ':' -and -not [System.IO.File]::Exists($cleanPath)) {
+                                             $res.Add(@{ 
+                                                Type = "Erros ActiveX/COM"; 
+                                                Path = "HKCR\CLSID\$name\$serverType"; 
+                                                DisplayPath = "CLSID Invalido"; 
+                                                Location = $path; 
+                                                Tag = "HKCR:\CLSID\$name" 
+                                            })
+                                        }
+                                    }
+                                    $serverKey.Close()
+                                }
+                            }
+                            $subKey.Close()
+                        }
+                    } catch {}
+                }
+                $clsidKey.Close()
+            }
             # Popula a lista
             $i = 1
             foreach ($issue in $res) {
@@ -2527,25 +2968,101 @@ function Backup-SelectedRegistryIssues {
 
 function Clean-SelectedRegistryIssues {
     $items = $regCleanerListView.CheckedItems
-    if ($items.Count -eq 0) {
-        return
-    }
+    if ($items.Count -eq 0) { return }
     
-    if (-not (Confirm-Action "Apagar $($items.Count) itens do registro?")) {
-        return
-    }
+    if (-not (Confirm-Action "Apagar $($items.Count) itens do registro?")) { return }
     
     $cleanRegButton.Enabled = $false
+    
     Run-Task "Limpeza de Itens do Registro" {
-        foreach ($item in ($items | Sort-Object { $_.SubItems[2].Text.Length } -Descending)) {
-            try {
-                if ($item.Tag -is [string]) {
-                    Remove-Item -Path $item.Tag -Recurse -Force -EA Stop
-                } elseif ($item.Tag -is [hashtable]) {
-                    Remove-ItemProperty -Path $item.Tag.Path -Name $item.Tag.ValueName -Force -EA Stop
-                }
-            } catch {}
+        # Garante o drive HKCR
+        if (-not (Get-PSDrive -Name HKCR -ErrorAction SilentlyContinue)) {
+            New-PSDrive -Name HKCR -PSProvider Registry -Root HKEY_CLASSES_ROOT -ErrorAction SilentlyContinue | Out-Null
         }
+
+        $errosCount = 0
+        
+        # Ordena por tamanho para tentar apagar filhos antes dos pais
+        foreach ($item in ($items | Sort-Object { $_.SubItems[2].Text.Length } -Descending)) {
+            $tagData = $item.Tag
+            $pathDisplay = if ($tagData -is [hashtable]) { $tagData.Path } else { $tagData }
+            $deletedSuccessfully = $false
+
+            try {
+                # --- LÓGICA ESPECIAL PARA HKCR (CLSID/ActiveX) ---
+                if ($tagData -is [string] -and $tagData -match "(?i)^HKCR") {
+                    
+                    # 1. Limpa o caminho para formato .NET
+                    $netPath = $tagData -replace "(?i)^HKCR:\\?", ""
+                    
+                    # 2. Tentativa Principal via .NET (HKCR)
+                    try { [Microsoft.Win32.Registry]::ClassesRoot.DeleteSubKeyTree($netPath, $false) } catch {}
+
+                    # 3. VERIFICAcaO REAL (O Pulo do Gato)
+                    # Verifica se a chave MORREU mesmo. Se ela abrir, e porque ainda existe.
+                    $check = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($netPath)
+                    
+                    if ($check) {
+                        $check.Close() # Fecha para nao travar
+                        
+                        # FALHA SILENCIOSA DETECTADA: Tenta apagar na origem FiSICA (HKLM)
+                        # HKCR e apenas um espelho de HKLM\Software\Classes
+                        $physicalPath = "Software\Classes\$netPath"
+                        try {
+                            # Tenta abrir em modo escrita (true) e apagar de HKLM
+                            $hklmKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($physicalPath, $true)
+                            if ($hklmKey) {
+                                $hklmKey.Close()
+                                [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($physicalPath, $false)
+                            }
+                        } catch {}
+                        
+                        # Verifica de novo após tentativa no HKLM
+                        $finalCheck = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($netPath)
+                        if ($finalCheck) {
+                            $finalCheck.Close()
+                            $deletedSuccessfully = $false
+                        } else {
+                            $deletedSuccessfully = $true
+                        }
+                    } else {
+                        $deletedSuccessfully = $true
+                    }
+                }
+                # --- LÓGICA PADRaO (HKLM / HKCU) ---
+                else {
+                    if ($tagData -is [string]) {
+                        if (Test-Path $tagData) {
+                            Remove-Item -Path $tagData -Recurse -Force -ErrorAction Stop
+                        }
+                    } elseif ($tagData -is [hashtable]) {
+                         Remove-ItemProperty -Path $tagData.Path -Name $tagData.ValueName -Force -ErrorAction Stop
+                    }
+                    # Se nao deu erro no Stop acima, assumimos sucesso
+                    $deletedSuccessfully = $true
+                }
+            } catch {
+                $deletedSuccessfully = $false
+                $pathDisplay = "$pathDisplay (Erro: $($_.Exception.Message))"
+            }
+
+            # --- LOG E CONTABILIDADE FINAL ---
+            if ($deletedSuccessfully) {
+                Update-Status "OK: $pathDisplay"
+            } else {
+                $errosCount++
+                # Agora o log vai mostrar a verdade
+                Update-Status "FALHA (Persistente/Permissao): $pathDisplay"
+            }
+        }
+        
+        if ($errosCount -gt 0) {
+            Update-Status "RESUMO: $errosCount itens nao puderam ser apagados. Eles podem ser protegidos pelo TrustedInstaller ou Antivirus."
+        } else {
+            Update-Status "Sucesso: Todos os itens selecionados foram limpos."
+        }
+        
+        # Re-analisa para atualizar a lista visualmente
         Analyze-RegistryIssues
     }
     $cleanRegButton.Enabled = $true
@@ -2578,15 +3095,17 @@ function Populate-AppsTreeView {
     # Cria as categorias da arvore
     $recomm = New-Object System.Windows.Forms.TreeNode("Aplicativos Recomendados")
     $optional = New-Object System.Windows.Forms.TreeNode("Aplicativos Opcionais")
+    $remoteAccess = New-Object System.Windows.Forms.TreeNode("Acessos Remotos") # NOVO No ADICIONADO
     $shortcuts = New-Object System.Windows.Forms.TreeNode("Atalhos da Web")
     
-    # Popula as categorias a partir da configuração central
+    # Popula as categorias a partir da configuracao central
     $script:config.RecommendedApps | ForEach-Object { New-AppNode -appName $_.Name -categoryNode $recomm }
     $script:config.OptionalApps | ForEach-Object { New-AppNode -appName $_.Name -categoryNode $optional }
+    $script:config.RemoteAccessApps | ForEach-Object { New-AppNode -appName $_.Name -categoryNode $remoteAccess } # POPULA O NOVO No
     $script:config.WebShortcuts | ForEach-Object { $shortcuts.Nodes.Add("Criar Atalho: $($_.Name)") | Out-Null }
     
-    # Adiciona as categorias preenchidas à arvore principal da interface
-    $appsTreeView.Nodes.AddRange(@($recomm, $optional, $shortcuts))
+    # Adiciona as categorias preenchidas a arvore principal da interface
+    $appsTreeView.Nodes.AddRange(@($recomm, $optional, $remoteAccess, $shortcuts)) # ADICIONA O NOVO No AQUI
     $appsTreeView.ExpandAll()
     $appsTreeView.EndUpdate()
 	
@@ -2678,38 +3197,37 @@ function Start-Execution {
                     $systemCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $systemTasks[$_] }) | Out-Null }
                     $maintenanceCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $maintenanceTasks[$_] }) | Out-Null }
                 }
-				"(BETA) Recursos do Windows" {
-					foreach ($item in $windowsFeaturesListView.CheckedItems) {
-					$featureName = $item.Text 
-					$currentStatus = $item.SubItems[1].Text
+                "(BETA) Recursos do Windows" {
+                    foreach ($item in $windowsFeaturesListView.CheckedItems) {
+                        $featureName = $item.Text 
+                        $currentStatus = $item.SubItems[1].Text
 
-    if ($currentStatus -eq 'Disabled') {
-$actionBlock = [scriptblock]::Create(@"
-            Enable-WindowsOptionalFeature -Online -FeatureName '$featureName' -All -NoRestart -Verbose -ErrorAction Stop
-            `$status = Get-WindowsOptionalFeature -Online -FeatureName '$featureName'
-            if (`$status.RestartNeeded) { `$script:rebootRequired = `$true }
+                        if ($currentStatus -eq 'Disabled') {
+                            $actionBlock = [scriptblock]::Create(@"
+                                Enable-WindowsOptionalFeature -Online -FeatureName '$featureName' -All -NoRestart -Verbose -ErrorAction Stop
+                                `$status = Get-WindowsOptionalFeature -Online -FeatureName '$featureName'
+                                if (`$status.RestartNeeded) { `$script:rebootRequired = `$true }
 "@)
-        $tasksToProcess.Add(@{ Name = "Habilitando Recurso: $featureName"; Definition = $actionBlock }) | Out-Null
-    }
-    # Se estiver habilitado, a tarefa sera DESABILITAR
-    elseif ($currentStatus -eq 'Enabled') {
-        # AJUSTE: Alterado para "Here-String" (@"...")
-        $actionBlock = [scriptblock]::Create(@"
-            Disable-WindowsOptionalFeature -Online -FeatureName '$featureName' -NoRestart -Verbose -ErrorAction Stop
-            `$status = Get-WindowsOptionalFeature -Online -FeatureName '$featureName'
-            if (`$status.RestartNeeded) { `$script:rebootRequired = `$true }
+                            $tasksToProcess.Add(@{ Name = "Habilitando Recurso: $featureName"; Definition = $actionBlock }) | Out-Null
+                        }
+                        elseif ($currentStatus -eq 'Enabled') {
+                            $actionBlock = [scriptblock]::Create(@"
+                                Disable-WindowsOptionalFeature -Online -FeatureName '$featureName' -NoRestart -Verbose -ErrorAction Stop
+                                `$status = Get-WindowsOptionalFeature -Online -FeatureName '$featureName'
+                                if (`$status.RestartNeeded) { `$script:rebootRequired = `$true }
 "@)
-        $tasksToProcess.Add(@{ Name = "Desabilitando Recurso: $featureName"; Definition = $actionBlock }) | Out-Null
-    }
-}				
-}
-                    "(BETA) Personalizacao" {
+                            $tasksToProcess.Add(@{ Name = "Desabilitando Recurso: $featureName"; Definition = $actionBlock }) | Out-Null
+                        }
+                    }
+                }
+                "(BETA) Personalizacao" {
                     $personalizationCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $personalizationTasks[$_] }) | Out-Null }
                 }
                 "Softwares" {
                     function Get-CheckedTreeNodes($nodes) { foreach ($node in $nodes) { if ($node.Checked -and $node.Nodes.Count -eq 0) { $node }; if ($node.Nodes.Count -gt 0) { Get-CheckedTreeNodes $node.Nodes } } }
                     Get-CheckedTreeNodes $appsTreeView.Nodes | ForEach-Object {
                         $taskName = $_.Text
+                        # CORREcaO: Verifica se a tarefa existe em appTasks ou shortcutTasks
                         if ($appTasks.Keys -contains $taskName) { $tasksToProcess.Add(@{ Name = $taskName; Definition = $appTasks[$taskName] }) | Out-Null }
                         elseif ($shortcutTasks.Keys -contains $taskName) { $tasksToProcess.Add(@{ Name = $taskName; Definition = $shortcutTasks[$taskName] }) | Out-Null }
                     }
@@ -2735,7 +3253,7 @@ $actionBlock = [scriptblock]::Create(@"
         }
     }
 
-    # --- ETAPA 3: Executar tarefas interativas primeiro, na thread principal ---
+    # --- ETAPA 3: Executar tarefas interativas ---
     if ($interactiveTasksToRun.Count -gt 0) {
         Update-Status "Executando $($interactiveTasksToRun.Count) tarefa(s) interativa(s)..."
         foreach ($task in $interactiveTasksToRun) {
@@ -2751,7 +3269,7 @@ $actionBlock = [scriptblock]::Create(@"
         }
     }
 
-    # --- ETAPA 4: Executar tarefas de fundo no Job, se houver alguma ---
+    # --- ETAPA 4: Executar tarefas de fundo ---
     if ($backgroundTasksToRun.Count -eq 0) {
         Update-Status "Processo concluido."
         $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $true } })
@@ -2763,22 +3281,15 @@ $actionBlock = [scriptblock]::Create(@"
     $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $false } })
     $form.Refresh()
 
-    # CORRECAO: Popup de carregamento simplificado e centralizado manualmente.
     $script:loadingOverlay = New-Object System.Windows.Forms.Form
     $script:loadingOverlay.FormBorderStyle = 'None'
     $script:loadingOverlay.Size = New-Object System.Drawing.Size(400, 80)
     $script:loadingOverlay.BackColor = $script:themeColors.FormBackground
-    $script:loadingOverlay.StartPosition = 'Manual' # Define o posicionamento como manual
-
-    # Logica para calcular a posicao central
-    $parentX = $form.Location.X
-    $parentY = $form.Location.Y
-    $parentW = $form.Width
-    $parentH = $form.Height
-    $childW = $script:loadingOverlay.Width
-    $childH = $script:loadingOverlay.Height
-    $newX = $parentX + (($parentW - $childW) / 2)
-    $newY = $parentY + (($parentH - $childH) / 2)
+    $script:loadingOverlay.StartPosition = 'Manual'
+    
+    $parentX = $form.Location.X; $parentY = $form.Location.Y; $parentW = $form.Width; $parentH = $form.Height
+    $childW = $script:loadingOverlay.Width; $childH = $script:loadingOverlay.Height
+    $newX = $parentX + (($parentW - $childW) / 2); $newY = $parentY + (($parentH - $childH) / 2)
     $script:loadingOverlay.Location = New-Object System.Drawing.Point($newX, $newY)
     
     $loadingLabel = New-Object System.Windows.Forms.Label
@@ -2791,15 +3302,13 @@ $actionBlock = [scriptblock]::Create(@"
     $script:loadingOverlay.Controls.Add($loadingLabel)
     $script:loadingOverlay.Show($form)
 
-
-$requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience' )
+    $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience' )
 
     $functionDefinitions = @{}
-	
-$requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = (Get-Content "function:$_") } }   
+    $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = (Get-Content "function:$_") } }   
+    
     $sb = {
         param($tasks, $functions, $stopOnFailFlag)
-        
         foreach ($funcName in $functions.Keys) { Set-Item -Path "Function:\$funcName" -Value $functions[$funcName] }
         function Update-Status($message) { Write-Output "LOG:$message" }
         
@@ -2824,7 +3333,6 @@ $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDef
             $c++; $p = [int](($c / $total) * 100)
             Write-Output ("PROGRESS:{0}:{1}" -f $p, $task.Name)
         }
-        
         Write-Output "REBOOT_REQUIRED:$($script:rebootRequired)"
         Write-Output "COMPLETE:$failed"
     }
@@ -2832,8 +3340,7 @@ $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDef
     $args = @( $backgroundTasksToRun, $functionDefinitions, $stopOnFail )
     $script:executionJob = Start-Job -ScriptBlock $sb -ArgumentList $args
     $script:progressTimer.Start()
-}
-
+}          
 function Clean-OrphanedRegistryEntries {
     Run-Task "Limpeza de Desinstaladores Orfaos do Registro" {
         Update-Status "... Verificando Desinstaladores Orfaos no Registro do Windows..."
@@ -2874,10 +3381,10 @@ function Start-ResetWebExperience {
     $atLeastOneActionSucceeded = $false
     $errors = [System.Collections.ArrayList]::new()
     
-    Update-Status "Iniciando redefinição da Experiência de Pesquisa..."
+    Update-Status "Iniciando redefinicao da Experiência de Pesquisa..."
 
     # --- ETAPA 0 (NOVA): Matar processos que bloqueiam o reset ---
-    # Isso é crucial. Se o SearchHost estiver rodando, o Reset-AppxPackage falha.
+    # Isso e crucial. Se o SearchHost estiver rodando, o Reset-AppxPackage falha.
     $processesToKill = @("SearchApp", "SearchHost", "StartMenuExperienceHost", "ShellExperienceHost")
     foreach ($procName in $processesToKill) {
         if (Get-Process -Name $procName -ErrorAction SilentlyContinue) {
@@ -2895,7 +3402,7 @@ function Start-ResetWebExperience {
         $packagesToReset = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         
         foreach ($pattern in $patterns) {
-            # Filtramos para pegar apenas pacotes 'Main' (do usuário) ou que não sejam puramente de sistema intocável
+            # Filtramos para pegar apenas pacotes 'Main' (do usuario) ou que nao sejam puramente de sistema intocavel
             $foundPackages = Get-AppxPackage -Name $pattern -ErrorAction SilentlyContinue | Where-Object { $_.SignatureKind -ne "System" }
             foreach ($pkg in $foundPackages) {
                 if ($packagesToReset.Add($pkg.PackageFullName)) {
@@ -2919,53 +3426,53 @@ function Start-ResetWebExperience {
                 }
             }
         } else {
-            Update-Status "Nenhum pacote Appx de pesquisa encontrado para resetar (Normal em algumas versões do Win10/11)."
+            Update-Status "Nenhum pacote Appx de pesquisa encontrado para resetar (Normal em algumas versoes do Win10/11)."
         }
     } catch {
-        $errMsg = "AVISO: Erro genérico na busca por pacotes Appx. Erro: $($_.Exception.Message)"
+        $errMsg = "AVISO: Erro generico na busca por pacotes Appx. Erro: $($_.Exception.Message)"
         Update-Status $errMsg
         $errors.Add($errMsg) | Out-Null
     }
 
-    # --- ETAPA 2: Reconstruir o Índice do Windows Search (WSearch) ---
-    Update-Status "Tentativa 2: Recriando banco de dados do índice (WSearch)..."
+    # --- ETAPA 2: Reconstruir o indice do Windows Search (WSearch) ---
+    Update-Status "Tentativa 2: Recriando banco de dados do indice (WSearch)..."
     try {
         $service = Get-Service -Name "WSearch" -ErrorAction Stop
         if ($service.Status -ne 'Stopped') {
-            Update-Status "... Parando serviço 'WSearch'"
+            Update-Status "... Parando servico 'WSearch'"
             Stop-Service -Name "WSearch" -Force -ErrorAction Stop
         }
         
-        # Local padrão do banco de dados do índice
+        # Local padrao do banco de dados do indice
         $indexPath = "$env:ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.edb"
         if (Test-Path $indexPath) {
-            Update-Status "... Removendo arquivo de índice corrompido/antigo (Windows.edb)"
+            Update-Status "... Removendo arquivo de indice corrompido/antigo (Windows.edb)"
             Remove-Item -Path $indexPath -Force -ErrorAction Stop
         }
         
-        Update-Status "... Reiniciando serviço 'WSearch'"
+        Update-Status "... Reiniciando servico 'WSearch'"
         Start-Service -Name "WSearch" -ErrorAction Stop
         $atLeastOneActionSucceeded = $true
-        Update-Status "--> Índice recriado. O Windows começará a reindexar em segundo plano."
+        Update-Status "--> indice recriado. O Windows comecara a reindexar em segundo plano."
     } catch {
-        $errMsg = "ERRO: Falha ao manipular serviço WSearch. Erro: $($_.Exception.Message)"
+        $errMsg = "ERRO: Falha ao manipular servico WSearch. Erro: $($_.Exception.Message)"
         Update-Status $errMsg
         $errors.Add($errMsg) | Out-Null
-        # Tenta reiniciar o serviço por garantia caso tenha ficado parado
+        # Tenta reiniciar o servico por garantia caso tenha ficado parado
         try { Start-Service -Name "WSearch" -ErrorAction SilentlyContinue } catch {}
     }
 
-    # --- Verificação Final ---
+    # --- Verificacao Final ---
     if (-not $atLeastOneActionSucceeded) {
-        throw "Falha total: Não foi possível resetar Appx nem o Serviço de Busca."
+        throw "Falha total: Nao foi possivel resetar Appx nem o Servico de Busca."
     }
     
-    Update-Status "Redefinição de pesquisa concluída."
+    Update-Status "Redefinicao de pesquisa concluida."
 }
 
-# --- CRIAcaO DO FORMULARio (continuacao) ---
+# --- CRIAcaO DO FORMULARiO (continuacao) ---
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'AZTools 2.1 || Build 25112025-Nightly'
+$form.Text = 'AZTools 2.1 || Build 10012026-Nightly'
 $form.Size = New-Object System.Drawing.Size(1200, 700) 
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = 'None'
@@ -3044,18 +3551,18 @@ $tabControl.TabPages.AddRange(@($systemTabPage, $filesTabPage, $personalizationT
 
 # Aba Sistema e Manutencao
 $systemMaintenanceTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $systemMaintenanceTablePanel.Dock = "Fill"; $systemMaintenanceTablePanel.ColumnCount = 2; $systemMaintenanceTablePanel.RowCount = 1
-$systemMaintenanceTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50)))
-$systemMaintenanceTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50)))
+$systemMaintenanceTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null
+$systemMaintenanceTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null
 $systemTabPage.Controls.Add($systemMaintenanceTablePanel)
 
 #Aba de recursos do Windows
 $featuresContainerPanel = New-Object System.Windows.Forms.TableLayoutPanel
 $featuresContainerPanel.Dock = "Fill"
 $featuresContainerPanel.ColumnCount = 1
-$featuresContainerPanel.RowCount = 3 # AUMENTADO PARA 3 LINHAS
-$featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
-$featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize))) # LINHA PARA A CAIXA DE PESQUISA
-$featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+$featuresContainerPanel.RowCount = 3 
+$featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize))) | Out-Null
+$featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize))) | Out-Null
+$featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100))) | Out-Null
 
 $featuresInfoLabel = New-Object System.Windows.Forms.Label
 $featuresInfoLabel.Text = "Nota: A instalacao de recursos depende da saude do sistema. Em caso de erros, utilize as tarefas de reparo neste na aba Sistemas e Manutencao."
@@ -3087,30 +3594,32 @@ $personalizationCheckedListBox = Create-TitledControlPanel $personalizationTabPa
 
 # Aba Otimizacao e Bloatware
 $debloatTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $debloatTablePanel.Dock = "Fill"; $debloatTablePanel.ColumnCount = 2
-$debloatTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50)))
-$debloatTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50)))
+$debloatTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null
+$debloatTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null
 
-$debloatTablePanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 50)))
+$debloatTablePanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null
 
 $debloatTabPage.Controls.Add($debloatTablePanel)
 $debloatCheckedListBox = Create-TitledControlPanel $debloatTablePanel "Tarefas de Otimizacao" (New-Object System.Windows.Forms.CheckedListBox)
 $bloatwarePanel = Create-ListViewManagementPanel "Gerenciar apps nativos" "Verificar Status" "Aplicar Acoes"
-$bloatwarePanel.Control.Name = 'bloatwareListView' # Atribui um nome para o estado da ordenacao
-$bloatwarePanel.Control.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o evento de ordenacao
+$bloatwarePanel.Control.Name = 'bloatwareListView'
+$bloatwarePanel.Control.Add_ColumnClick({ Sort-ListView @args })
 $debloatTablePanel.Controls.Add($bloatwarePanel.Group, 1, 0)
 
 # --- Aba Limpeza de Arquivos e Registros ---
 $filesAndRegTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $filesAndRegTablePanel.Dock = "Fill"; $filesAndRegTablePanel.ColumnCount = 2
-$filesAndRegTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50)))
-$filesAndRegTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50)))
+$filesAndRegTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 65))) | Out-Null
+$filesAndRegTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 35))) | Out-Null
 $filesTabPage.Controls.Add($filesAndRegTablePanel)
 
 # Lado Esquerdo (Arquivos)
 $filesPanel = Create-TreeViewAnalysisPanel "Limpeza de Arquivos" "Analisar Arquivos" "Limpar Selecionados"
 $filesAndRegTablePanel.Controls.Add($filesPanel.Group, 0, 0)
 
-# Lado Direito (Registro) - INICIO DA CORREÇÃO
+# Lado Direito (Registro) - INICIO DA CORREcaO
 $regCleanerGroup = New-Object System.Windows.Forms.GroupBox; $regCleanerGroup.Text = "Limpeza de Registro"; $regCleanerGroup.Dock = "Fill"
+
+# ... (continua o código igual ao original ate o Endpoint Security)
 
 $regCleanerListView = New-Object System.Windows.Forms.ListView; $regCleanerListView.Dock = "Fill"; $regCleanerListView.View = "Details"; $regCleanerListView.CheckBoxes = $true
 $regCleanerListView.Name = 'registryCleanerListView' 
@@ -3125,7 +3634,7 @@ $regCleanerSummaryLabel.Padding = New-Object System.Windows.Forms.Padding(0,0,5,
 
 $regCleanerButtonPanel = New-Object System.Windows.Forms.Panel; $regCleanerButtonPanel.Height = 30; $regCleanerButtonPanel.Dock = "Bottom"
 
-# Botões Corrigidos com AutoSize
+# Botoes Corrigidos com AutoSize
 $analyzeRegButton = New-Object System.Windows.Forms.Button; $analyzeRegButton.Text = "Analisar"; $analyzeRegButton.Dock = "Left"
 $analyzeRegButton.AutoSize = $true; $analyzeRegButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $analyzeRegButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
 
@@ -3135,15 +3644,15 @@ $backupRegButton.AutoSize = $true; $backupRegButton.AutoSizeMode = [System.Windo
 $cleanRegButton = New-Object System.Windows.Forms.Button; $cleanRegButton.Text = "Limpar Selecionados"; $cleanRegButton.Dock = "Right"; $cleanRegButton.Enabled = $false
 $cleanRegButton.AutoSize = $true; $cleanRegButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $cleanRegButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
 
-# 1. Adiciona botões ao painel de botões
+# 1. Adiciona botoes ao painel de botoes
 $regCleanerButtonPanel.Controls.AddRange(@($analyzeRegButton, $backupRegButton, $cleanRegButton))
 
-# 2. Adiciona Lista, Label e Botões ao Grupo (GroupBox)
+# 2. Adiciona Lista, Label e Botoes ao Grupo (GroupBox)
 $regCleanerGroup.Controls.AddRange(@($regCleanerListView, $regCleanerSummaryLabel, $regCleanerButtonPanel))
 
 # 3. Adiciona o Grupo ao Painel Principal (Lado Direito - Coluna 1)
 $filesAndRegTablePanel.Controls.Add($regCleanerGroup, 1, 0)
-# --- FIM DA CORREÇÃO ---
+# --- FIM DA CORREcaO ---
 # Endpoint Security
 # CRIA UM PAINEL DE LAYOUT PARA ABRIGAR O AVISO E A LISTA
 $endpointContainerPanel = New-Object System.Windows.Forms.TableLayoutPanel
@@ -3171,8 +3680,10 @@ $softwaresTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $softwa
 $softwaresTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 40)))
 $softwaresTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 60)))
 $softwaresTabPage.Controls.Add($softwaresTablePanel)
+
 $treeViewForApps = New-Object System.Windows.Forms.TreeView
 $treeViewForApps.CheckBoxes = $true
+
 $appsTreeView = Create-TitledControlPanel $softwaresTablePanel "Instalacao de Aplicativos e Atalhos" $treeViewForApps
 
 $appsTreeGroup = $appsTreeView.Parent
@@ -3199,7 +3710,7 @@ $chocoUpdatesListView.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o even
 Add-ListViewColumns $chocoUpdatesListView @("(#)", "Nome", "Versao Atual", "Nova Versao")
 $chocoUpdatesButtonPanel = New-Object System.Windows.Forms.Panel; $chocoUpdatesButtonPanel.Height = 30; $chocoUpdatesButtonPanel.Dock = "Bottom"
 
-# Botão Scanner Choco
+# Botao Scanner Choco
 $scanChocoButton = New-Object System.Windows.Forms.Button
 $scanChocoButton.Text = "Scanner Choco"
 $scanChocoButton.Dock = "Left"
@@ -3207,7 +3718,7 @@ $scanChocoButton.AutoSize = $true
 $scanChocoButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
 $scanChocoButton.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
 
-# Botão Atualizar Selecionados
+# Botao Atualizar Selecionados
 $updateChocoButton = New-Object System.Windows.Forms.Button
 $updateChocoButton.Text = "Atualizar Selecionados"
 $updateChocoButton.Dock = "Right"
@@ -3223,7 +3734,7 @@ $managementSplitContainer.Panel1.Controls.Add($chocoUpdatesGroup)
 $regUpdatesGroup = New-Object System.Windows.Forms.GroupBox; $regUpdatesGroup.Text = "Todos os aplicativos instalados"; $regUpdatesGroup.Dock = "Fill"
 
 $regSearchBox = New-Object System.Windows.Forms.TextBox
-$regSearchBox.Dock = "Top" # Define que ela ficará no topo do GroupBox
+$regSearchBox.Dock = "Top" # Define que ela ficara no topo do GroupBox
 
 
 $regUpdatesListView = New-Object System.Windows.Forms.ListView; $regUpdatesListView.Dock = "Fill"; $regUpdatesListView.View = "Details"; $regUpdatesListView.CheckBoxes = $true;
@@ -3232,7 +3743,7 @@ $regUpdatesListView.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o evento
 Add-ListViewColumns $regUpdatesListView @("Origem", "(#)", "Nome", "Versao", "Desenvolvedor")
 $regButtonPanel = New-Object System.Windows.Forms.Panel; $regButtonPanel.Height = 30; $regButtonPanel.Dock = "Bottom"
 
-# Botão Scanner Registro
+# Botao Scanner Registro
 $scanRegButton = New-Object System.Windows.Forms.Button
 $scanRegButton.Text = "Scanner Registro"
 $scanRegButton.Dock = "Left"
@@ -3240,7 +3751,7 @@ $scanRegButton.AutoSize = $true
 $scanRegButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
 $scanRegButton.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
 
-# Botão Pesquisar Att.
+# Botao Pesquisar Att.
 $searchForUpdateButton = New-Object System.Windows.Forms.Button
 $searchForUpdateButton.Text = "Pesquisar Att."
 $searchForUpdateButton.Dock = "Right"
@@ -3249,7 +3760,7 @@ $searchForUpdateButton.AutoSize = $true
 $searchForUpdateButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
 $searchForUpdateButton.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
 
-# Botão Desinstalar Selecionados
+# Botao Desinstalar Selecionados
 $uninstallRegButton = New-Object System.Windows.Forms.Button
 $uninstallRegButton.Text = "Desinstalar Selecionados"
 $uninstallRegButton.Dock = "Right"
@@ -3258,7 +3769,7 @@ $uninstallRegButton.AutoSize = $true
 $uninstallRegButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
 $uninstallRegButton.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
 
-# A ordem aqui define quem fica mais à direita. 
+# A ordem aqui define quem fica mais a direita. 
 # O primeiro adicionado com Dock=Right fica na extrema direita.
 $regButtonPanel.Controls.AddRange(@($scanRegButton, $searchForUpdateButton, $uninstallRegButton))
 $regUpdatesGroup.Controls.AddRange(@($regUpdatesListView, $regButtonPanel, $regSearchBox))
@@ -3279,21 +3790,21 @@ $statusGroup = New-Object System.Windows.Forms.GroupBox; $statusGroup.Text = "Lo
 $statusBox = New-Object System.Windows.Forms.TextBox; $statusBox.Multiline = $true; $statusBox.Dock = "Fill"; $statusBox.ScrollBars = "Vertical"; $statusBox.Font = "Consolas, 10"; $statusBox.ReadOnly = $true; $statusGroup.Controls.Add($statusBox)
 $mainButtonPanel = New-Object System.Windows.Forms.Panel; $mainButtonPanel.Height = 40; $mainButtonPanel.Dock = "Bottom"
 
-# Botões Esquerda (Executar) - AutoSize e Padding maior para destaque
+# Botoes Esquerda (Executar) - AutoSize e Padding maior para destaque
 $runCurrentTabButton = New-Object System.Windows.Forms.Button; $runCurrentTabButton.Text = "Executar Aba Atual"; $runCurrentTabButton.Dock = "Left"
 $runCurrentTabButton.AutoSize = $true; $runCurrentTabButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $runCurrentTabButton.Padding = New-Object System.Windows.Forms.Padding(15,0,15,0)
 
 $runAllButton = New-Object System.Windows.Forms.Button; $runAllButton.Text = "Executar Tudo"; $runAllButton.Dock = "Left"
 $runAllButton.AutoSize = $true; $runAllButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $runAllButton.Padding = New-Object System.Windows.Forms.Padding(15,0,15,0)
 
-# Botões Direita (Fechar/Log)
+# Botoes Direita (Fechar/Log)
 $clearLogButton = New-Object System.Windows.Forms.Button; $clearLogButton.Text = "Limpar Log"; $clearLogButton.Dock = "Right"
 $clearLogButton.AutoSize = $true; $clearLogButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $clearLogButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
 
 $closeButtonMain = New-Object System.Windows.Forms.Button; $closeButtonMain.Text = "Fechar"; $closeButtonMain.Dock = "Right"
 $closeButtonMain.AutoSize = $true; $closeButtonMain.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $closeButtonMain.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
 
-# O restante do código do timer/label permanece igual...
+# O restante do codigo do timer/label permanece igual...
 $shutdownLabel = New-Object System.Windows.Forms.Label
 $shutdownLabel.Name = 'shutdownLabel' # Damos um nome para encontra-lo depois
 $shutdownLabel.Text = "15:00"
@@ -3313,12 +3824,12 @@ $stopOnFailCheckBox.Width = 180
 $stopOnFailCheckBox.Padding = New-Object System.Windows.Forms.Padding(0, 5, 0, 0)
 $mainButtonPanel.Controls.Add($stopOnFailCheckBox)
 
-# CORRECAO: A barra de progresso foi removida da interface principal.
 $mainAreaPanel = New-Object System.Windows.Forms.Panel; $mainAreaPanel.Dock = "Fill"
-$tabControl.Dock = "Top"; $tabControl.Height = 350
+$tabControl.Dock = "Top"; $tabControl.Height = 400 
 $statusGroup.Dock = "Fill"
 $mainAreaPanel.Controls.AddRange(@($statusGroup, $tabControl))
 $form.Controls.AddRange(@($mainAreaPanel, $titleBar, $mainButtonPanel))
+
 $script:controlsToToggle = @($tabControl, $runAllButton, $runCurrentTabButton, $scanChocoButton, $updateChocoButton, $scanRegButton, $searchForUpdateButton, $uninstallRegButton, $clearLogButton, $analyzeRegButton, $backupRegButton, $windowsFeaturesListView, $cleanRegButton)
 
 # --- LOGICA PRINCIPAL E EVENTOS ---
@@ -3371,23 +3882,33 @@ $appTasks = [ordered]@{
 $shortcutTasks = [ordered]@{ }
 
 # --- Populacao dinamica de tarefas de software ---
-$allAppDefinitions = $script:config.RecommendedApps + $script:config.OptionalApps
+$appTasks = [ordered]@{
+    "Instalar OneDrive"                        = { Install-OneDrive }
+}
+
+$shortcutTasks = [ordered]@{ }
+
+# POPULAcaO CORRIGIDA: Inclui RecommendedApps, OptionalApps e a nova lista RemoteAccessApps.
+$allAppDefinitions = $script:config.RecommendedApps + $script:config.OptionalApps + $script:config.RemoteAccessApps
 $allAppDefinitions | ForEach-Object {
     $app = $_
     $taskName = "$($app.Name)"
     $taskAction = $null
 
-    # Condição especial para o softphone usar sua própria função de instalação
+    # Condicao especial para o softphone usar sua propria funcao de instalacao
     if ($app.ChocoPackage -eq "softphone-interno") {
         $taskAction = { Install-Softphone }
     } 
-    # Lógica padrão para todos os outros apps
+    # Logica padrao para todos os outros apps
     else {
+        # Esta logica e vital para criar o scriptblock de execucao, ja que Install-App e a funcao generica.
         $executableValue = if ([string]::IsNullOrEmpty($app.Executable)) { "" } else { $app.Executable }
         $taskAction = [scriptblock]::Create("Install-App -appInfo @{Name=`"$($app.Name)`"; ChocoPackage=`"$($app.ChocoPackage)`"; Executable=`"$executableValue`"}")
     }
-    
-    $appTasks.Add($taskName, $taskAction)
+
+	if (-not $appTasks.Contains($taskName)) {
+        $appTasks.Add($taskName, $taskAction)
+    }
 }
 
 $script:config.WebShortcuts | ForEach-Object {
@@ -3476,76 +3997,6 @@ $cleanChocoCacheButton.Add_Click({
 # Evento para o timer que dispara as analises iniciais assim que a UI e exibida
 $script:hasInitialized = $false
 
-$script:initialScanTimer.Add_Tick({
-    # 1. Tenta parar o timer usando o próprio objeto emissor ($this) para garantir
-    $this.Stop()
-    
-    # 2. Trava de Segurança: Se já rodou, cancela e sai imediatamente.
-    if ($script:hasInitialized) { return }
-    $script:hasInitialized = $true
-
-    try {
-        # Como ajustamos as funcoes, agora elas sao rapidas (apenas leitura local)
-        Update-Status "Carregando lista de aplicativos nativos..."
-        Analyze-Bloatware
-              
-        Update-Status "Carregando lista de programas instalados..."
-        Run-Task "Listar Aplicativos" { Update-RegisteredAppsList }
-        
-        Update-Status "Atualizando arvore de softwares..."
-        Populate-AppsTreeView
-        
-        Update-Status "Inicializacao concluida."
-    } catch {
-        Update-Status "ERRO durante a analise inicial: $($_.Exception.Message)"
-    }
-})
-
-# --- LOGICA DO TEMPORIZADOR DE INATIVIDADE ---
-$script:shutdownTimer.Interval = 1000 # O timer dispara a cada 1 segundo
-$script:shutdownTimer.Add_Tick({
-    
-	if ($script:executionJob -ne $null -and $script:executionJob.State -eq 'Running') {
-        $script:shutdownSecondsRemaining = 15 * 60
-        return
-    }
-	
-	$script:shutdownSecondsRemaining--
-    $timespan = [TimeSpan]::FromSeconds($script:shutdownSecondsRemaining)
-    # Usamos o .Find para garantir que o controle seja encontrado mesmo apos a criacao do form
-    $shutdownLabel = $form.Controls.Find('shutdownLabel', $true)[0]
-    $shutdownLabel.Text = $timespan.ToString("mm\:ss")
-
-    # Muda a cor para vermelho no ultimo minuto
-    if ($script:shutdownSecondsRemaining -le 60 -and $shutdownLabel.ForeColor -ne [System.Drawing.Color]::Salmon) {
-        $shutdownLabel.ForeColor = [System.Drawing.Color]::Salmon
-    }
-
-    # Se o tempo acabar, fecha o programa
-    if ($script:shutdownSecondsRemaining -le 0) {
-        $script:shutdownTimer.Stop()
-        Update-Status "Temporizador de inatividade de 15 minutos atingido. Fechando o aplicativo."
-        $form.Close()
-    }
-})
-
-# Funcao para resetar o timer sempre que houver atividade
-$resetShutdownTimer = {
-    $script:shutdownSecondsRemaining = 15 * 60
-    # O Try/Catch e para o caso de a UI ainda nao estar 100% pronta no primeiro movimento
-    try {
-        $shutdownLabel = $form.Controls.Find('shutdownLabel', $true)[0]
-        if ($shutdownLabel.IsHandleCreated -and $shutdownLabel.ForeColor -ne $script:themeColors.Foreground) {
-            $shutdownLabel.ForeColor = $script:themeColors.Foreground
-        }
-    } catch {}
-}
-
-# Associa o reset do timer a movimentos do mouse e pressionamento de teclas no formulario
-$form.Add_MouseMove($resetShutdownTimer)
-$form.Add_KeyDown($resetShutdownTimer)
-# --- FIM DO BLOCO A SER ADICIONADO ---
-
 # Evento para o timer que monitora o progresso da execucao em segundo plano
 $script:progressTimer.Add_Tick({
     if (-not $script:executionJob) {
@@ -3590,14 +4041,14 @@ $script:progressTimer.Add_Tick({
         }
         $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $true } })
 
-        # --- ALTERAÇÃO: REMOVIDAS AS CHAMADAS AUTOMÁTICAS DE REFRESH ---
-        # O script não vai mais buscar atualizações do Choco/Registro automaticamente ao fim de cada tarefa.
-        # O usuário deve usar os botões "Scanner" nas abas se quiser atualizar as listas.
+        # --- ALTERAcaO: REMOVIDAS AS CHAMADAS AUTOMaTICAS DE REFRESH ---
+        # O script nao vai mais buscar atualizacoes do Choco/Registro automaticamente ao fim de cada tarefa.
+        # O usuario deve usar os botoes "Scanner" nas abas se quiser atualizar as listas.
         
         # Reinicia e retoma o temporizador de inatividade
         Update-Status "Reiniciando temporizador de inatividade..."
         $resetShutdownTimer.Invoke() # Reseta a contagem para 15:00
-        $script:shutdownTimer.Start() # Retoma o timer
+#        $script:shutdownTimer.Start() # Retoma o timer
         
         if ($anyTaskFailed) { 
             Update-Status "Execucao concluida com uma ou mais falhas." 
@@ -3618,8 +4069,19 @@ $script:progressTimer.Add_Tick({
 })
 
 # --- Eventos dos Controles da Interface ---
+# ===================================================================================
+# Eventos Gerais e Finais
+# ===================================================================================
 
 $form.Add_FormClosing({
+    # --- CORREcaO CRiTICA: MATAR O TIMER ---
+    if ($script:shutdownTimer) {
+        $script:shutdownTimer.Stop()
+        $script:shutdownTimer.Dispose()
+        $script:shutdownTimer = $null
+    }
+    # ---------------------------------------
+
     $script:stopLogJob = $true
     if ($script:logJob) {
         Stop-Job $script:logJob
@@ -3627,75 +4089,112 @@ $form.Add_FormClosing({
     }
 })
 
+# Logica dos checkboxes da arvore de aplicativos (Pai marca Filho)
 $appsTreeView.Add_AfterCheck({
     param($sender, $e)
     if ($script:isUpdatingChecks) { return }
     try {
         $script:isUpdatingChecks = $true
-        $currentNode = $e.Node
-        if ($currentNode.Nodes.Count -gt 0) {
-            foreach ($childNode in $currentNode.Nodes) { $childNode.Checked = $currentNode.Checked }
-        }
-        if ($currentNode.Parent -ne $null) {
-            $allSiblingsChecked = $true
-            foreach ($siblingNode in $currentNode.Parent.Nodes) {
-                if (-not $siblingNode.Checked) { $allSiblingsChecked = $false; break }
-            }
-            $currentNode.Parent.Checked = $allSiblingsChecked
+        $node = $e.Node
+        
+        # Sincroniza Filhos (Baixo)
+        $node.Nodes | ForEach-Object { $_.Checked = $node.Checked }
+
+        # Sincroniza Pai (Cima)
+        $p = $node.Parent
+        while ($p -ne $null) {
+            $allChecked = $true
+            foreach($child in $p.Nodes) { if (-not $child.Checked) { $allChecked = $false; break } }
+            $p.Checked = $allChecked
+            # Dica visual: Se não estiver tudo marcado, muda a cor do texto do Pai para Salmon
+            if (-not $allChecked -and ($p.Nodes | Where-Object { $_.Checked })) { $p.ForeColor = [System.Drawing.Color]::Salmon }
+            else { $p.ForeColor = [System.Drawing.Color]::White }
+            $p = $p.Parent
         }
     }
     finally { $script:isUpdatingChecks = $false }
 })
 
+# Eventos dos Botoes Principais
 $closeButtonMain.Add_Click({ $form.Close() })
 $clearLogButton.Add_Click({ $statusBox.Clear() })
 $runAllButton.Add_Click({ Start-Execution -AllTabs })
 $runCurrentTabButton.Add_Click({ Start-Execution })
 
-# Eventos da Aba de Limpeza
-$filesPanel.AnalyzeButton.Add_Click({ Analyze-CleanableFiles })
-$filesPanel.CleanButton.Add_Click({ Clean-SelectedFiles })
+# --- EVENTOS DA ABA DE LIMPEZA ---
+
+# 1. Definicao da acao de calcular tamanho (para evitar repetir codigo)
+$calculateTotalSizeAction = {
+    $totalBytes = 0
+    function Get-CheckedSizeRecursive($nodes) {
+        $sum = 0
+        foreach ($node in $nodes) {
+            if ($node.Checked -and ($node.Tag -is [System.Collections.IDictionary])) {
+                if ($node.Tag.ContainsKey('Size')) {
+                    try { $sum += [long]$node.Tag.Size } catch {}
+                }
+            }
+            if ($node.Nodes.Count -gt 0) {
+                $sum += Get-CheckedSizeRecursive -nodes $node.Nodes
+            }
+        }
+        return $sum
+    }
+    $totalBytes = Get-CheckedSizeRecursive -nodes $filesPanel.Control.Nodes
+    
+    $formatted = ""
+    if ($totalBytes -ge 1GB) { $formatted = "{0:N2} GB" -f ($totalBytes / 1GB) }
+    elseif ($totalBytes -ge 1MB) { $formatted = "{0:N2} MB" -f ($totalBytes / 1MB) }
+    elseif ($totalBytes -ge 1KB) { $formatted = "{0:N2} KB" -f ($totalBytes / 1KB) }
+    else { $formatted = "$totalBytes B" }
+
+    $filesPanel.SummaryLabel.Text = "Total a ser limpo: $formatted"
+}
+
+# Associacoes da Aba de Arquivos
 $filesPanel.Control.Add_AfterCheck({
     param($sender, $e)
     if ($script:isUpdatingChecks) { return }
     try {
         $script:isUpdatingChecks = $true
-        $currentNode = $e.Node
-        if ($currentNode.Nodes.Count -gt 0) {
-            foreach ($childNode in $currentNode.Nodes) { $childNode.Checked = $currentNode.Checked }
+        $node = $e.Node
+        
+        # Baixo
+        $node.Nodes | ForEach-Object { $_.Checked = $node.Checked }
+
+        # Cima
+        $p = $node.Parent
+        while ($p -ne $null) {
+            $allChecked = $true
+            foreach($child in $p.Nodes) { if (-not $child.Checked) { $allChecked = $false; break } }
+            $p.Checked = $allChecked
+            # Visual parcial por cor
+            if (-not $allChecked -and ($p.Nodes | Where-Object { $_.Checked })) { $p.ForeColor = [System.Drawing.Color]::Salmon }
+            else { $p.ForeColor = [System.Drawing.Color]::White }
+            $p = $p.Parent
         }
-        if ($currentNode.Parent -ne $null) {
-            $allSiblingsChecked = $true
-            foreach ($siblingNode in $currentNode.Parent.Nodes) {
-                if (-not $siblingNode.Checked) { $allSiblingsChecked = $false; break }
-            }
-            $currentNode.Parent.Checked = $allSiblingsChecked
-        }
-        $totalSize = 0
-        function Get-CheckedLeafNodesSize($nodeCollection) {
-            $size = 0
-            foreach ($node in $nodeCollection) {
-                if ($node.Nodes.Count -eq 0 -and $node.Checked) { $size += $node.Tag.Size }
-                elseif ($node.Nodes.Count -gt 0) { $size += Get-CheckedLeafNodesSize $node.Nodes }
-            }
-            return $size
-        }
-        $totalSize = Get-CheckedLeafNodesSize $filesPanel.Control.Nodes
-        $formattedSize = (Get-DirectorySize-Formatted $totalSize).Formatted
-        $filesPanel.SummaryLabel.Text = "Total a ser limpo: $formattedSize"
     }
-    finally { $script:isUpdatingChecks = $false }
+    finally { 
+        $script:isUpdatingChecks = $false 
+        & $calculateTotalSizeAction 
+    }
 })
+$filesPanel.AnalyzeButton.Add_Click({ Analyze-CleanableFiles; & $calculateTotalSizeAction })
+$filesPanel.SimpleCleanButton.Add_Click({ Select-SafeItemsOnly -TreeView $filesPanel.Control; Update-Status "Filtro: Limpeza Segura."; & $calculateTotalSizeAction })
+$filesPanel.DeepCleanButton.Add_Click({ Set-CheckedStateOnControl -Control $filesPanel.Control -State $true; Update-Status "Filtro: Selecionar Tudo."; & $calculateTotalSizeAction })
+$filesPanel.CleanNowButton.Add_Click({ Clean-SelectedFiles; & $calculateTotalSizeAction })
+
+$filesPanel.SortBox.Add_SelectedIndexChanged({
+    if ($filesPanel.Control.Nodes.Count -gt 0) { Update-Status "Dica: Clique em 'Analisar' para reordenar a lista." }
+})
+
+# Associacoes da Aba de Registro
 $analyzeRegButton.Add_Click({ Analyze-RegistryIssues })
 $backupRegButton.Add_Click({ Backup-SelectedRegistryIssues })
 $cleanRegButton.Add_Click({ Clean-SelectedRegistryIssues })
-$regCleanerListView.Add_ItemChecked({
-    param($sender, $e)
-    $count = $this.CheckedItems.Count
-    $regCleanerSummaryLabel.Text = "Total de itens selecionados: $count"
-})
+$regCleanerListView.Add_ItemChecked({ $regCleanerSummaryLabel.Text = "Total de itens selecionados: $($this.CheckedItems.Count)" })
 
-# Eventos da Aba de Softwares
+# Associacoes da Aba de Softwares
 $scanChocoButton.Add_Click({ Scan-OutdatedChocoApps })
 $updateChocoButton.Add_Click({ Update-SelectedChocoApps })
 $scanRegButton.Add_Click({ Scan-RegistryApps })
@@ -3705,107 +4204,199 @@ $regUpdatesListView.Add_SelectedIndexChanged({ $searchForUpdateButton.Enabled = 
 $searchForUpdateButton.Add_Click({
     if ($regUpdatesListView.SelectedItems.Count -gt 0) {
         $appName = $regUpdatesListView.SelectedItems[0].SubItems[2].Text
-        if (-not [string]::IsNullOrWhiteSpace($appName)) {
-            $encodedAppName = [System.Web.HttpUtility]::UrlEncode("$appName download da ultima versao")
-            Start-Process "https://www.google.com/search?q=$encodedAppName"
-        }
+        $encoded = [System.Web.HttpUtility]::UrlEncode("$appName download latest version")
+        Start-Process "https://www.google.com/search?q=$encoded"
     }
 })
 $regSearchBox.Add_TextChanged({
-    param($sender, $e)
-    $searchText = $sender.Text
-    if ($null -eq $script:cachedInstalledApps) { return }
-    $regUpdatesListView.BeginUpdate()
-    $regUpdatesListView.Items.Clear()
-    $filteredApps = $script:cachedInstalledApps.Values | Where-Object { $_.Name -like "*$searchText*" } | Sort-Object Name
-    $i = 1
-    foreach ($app in $filteredApps) {
-        $item = New-Object System.Windows.Forms.ListViewItem($app.Origin)
-        $item.SubItems.Add($i.ToString()); $item.SubItems.Add($app.Name); $item.SubItems.Add($(if ($app.Version) { $app.Version } else { "N/D" })); $item.SubItems.Add($(if ($app.Publisher) { $app.Publisher } else { "N/D" })); $item.Tag = $app.UninstallString
-        $regUpdatesListView.Items.Add($item) | Out-Null
-        $i++
+    $txt = $this.Text
+    if ($script:cachedInstalledApps) {
+        $regUpdatesListView.BeginUpdate(); $regUpdatesListView.Items.Clear()
+        $script:cachedInstalledApps.Values | Where-Object { $_.Name -like "*$txt*" } | Sort-Object Name | ForEach-Object {
+            $itm = New-Object System.Windows.Forms.ListViewItem($_.Origin)
+            $itm.SubItems.AddRange(@("0", $_.Name, "$($_.Version)", "$($_.Publisher)")); $itm.Tag = $_.UninstallString
+            $regUpdatesListView.Items.Add($itm) | Out-Null
+        }
+        $regUpdatesListView.EndUpdate()
     }
-    $regUpdatesListView.EndUpdate()
 })
 
-# Eventos da Aba de Otimização e Bloatware
+# Associacoes Bloatware e Features
 $bloatwarePanel.AnalyzeButton.Add_Click({ Analyze-Bloatware })
 $bloatwarePanel.CleanButton.Add_Click({ Apply-BloatwareActions })
-$bloatwarePanel.Control.Add_ItemCheck({ param($sender, $e)
-    $item = $this.Items[$e.Index]
-    $actionInfo = $item.Tag
-    if ($actionInfo.Action -eq 'None') { $e.NewValue = [System.Windows.Forms.CheckState]::Unchecked; return }
-    if ($e.NewValue -eq [System.Windows.Forms.CheckState]::Checked) {
-        if ($actionInfo.Action -eq 'Remove') { $item.ForeColor = [System.Drawing.Color]::Red }
-        elseif ($actionInfo.Action -eq 'Install') { $item.ForeColor = [System.Drawing.Color]::Green }
-        elseif ($actionInfo.Action -eq 'Upgrade') { $item.ForeColor = [System.Drawing.Color]::Blue }
-    } else {
-        if ($actionInfo.Action -eq 'Remove' -or $actionInfo.Action -eq 'Upgrade') { $item.ForeColor = $script:themeColors.Foreground }
-        elseif ($actionInfo.Action -eq 'Install') { $item.ForeColor = [System.Drawing.Color]::DarkGray }
-    }
-})
-
-# Eventos da Aba de Recursos do Windows
 $featuresSearchBox.Add_TextChanged({
-    param($sender, $e)
-    $searchText = $sender.Text
-    if ($null -eq $script:cachedWindowsFeatures) { return }
-    $windowsFeaturesListView.BeginUpdate()
-    $windowsFeaturesListView.Items.Clear()
-    $filteredFeatures = $script:cachedWindowsFeatures | Where-Object { $_.FeatureName -like "*$searchText*" }
-    foreach ($feature in $filteredFeatures) {
-        $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName)
-        $item.SubItems.Add($feature.State) | Out-Null
-        $item.Tag = $feature.FeatureName
-        if ($feature.State -eq 'Enabled') { $item.ForeColor = [System.Drawing.Color]::LightGreen; $item.Checked = $false } else { $item.ForeColor = [System.Drawing.Color]::Salmon }
-        $windowsFeaturesListView.Items.Add($item) | Out-Null
+    $txt = $this.Text
+    if ($script:cachedWindowsFeatures) {
+        $windowsFeaturesListView.BeginUpdate(); $windowsFeaturesListView.Items.Clear()
+        $script:cachedWindowsFeatures | Where-Object { $_.FeatureName -like "*$txt*" } | ForEach-Object {
+            $itm = New-Object System.Windows.Forms.ListViewItem($_.FeatureName); $itm.SubItems.Add($_.State); $itm.Tag = $_.FeatureName
+            if ($_.State -eq 'Enabled') { $itm.ForeColor = 'LightGreen'; $itm.Checked = $false } else { $itm.ForeColor = 'Salmon' }
+            $windowsFeaturesListView.Items.Add($itm) | Out-Null
+        }
+        $windowsFeaturesListView.EndUpdate()
     }
-    $windowsFeaturesListView.EndUpdate()
 })
 
-# Evento da troca de Abas
+# Troca de Abas (Auto-analise)
+# Troca de Abas (Carregamento sob Demanda / Lazy Loading)
 $tabControl.Add_SelectedIndexChanged({
-$runnableTabs = @("Sistema e Manutencao", "(BETA) Recursos do Windows", "(BETA) Personalizacao", "Softwares", "Otimizacao e Bloatware", "Endpoint Security")
-    $runCurrentTabButton.Enabled = $tabControl.SelectedTab.Text -in $runnableTabs
+    $currentTabName = $tabControl.SelectedTab.Text
+    
+    # Controle dos botoes de execucao (Run Current)
+    $runnableTabs = @("Sistema e Manutencao", "(BETA) Recursos do Windows", "(BETA) Personalizacao", "Softwares", "Otimizacao e Bloatware", "Endpoint Security")
+    $runCurrentTabButton.Enabled = $currentTabName -in $runnableTabs
 
-    # Logica para auto-analisar a aba de limpeza na primeira vez que e aberta
-    if (($tabControl.SelectedTab.Text -eq "Limpeza de Arquivos e Registros") -and (-not $script:cleanupTabHasBeenAnalyzed)) {
-        Update-Status "Executando analise inicial da aba de limpeza..."
-        Analyze-CleanableFiles
-        Analyze-RegistryIssues
+    # --- LÓGICA 1: Aba de Limpeza (Arquivos e Registro) ---
+    if ($currentTabName -eq "Limpeza de Arquivos e Registros" -and (-not $script:cleanupTabHasBeenAnalyzed)) {
+        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        Update-Status "Carregando analise de limpeza (Arquivos e Registro)..."
+        [System.Windows.Forms.Application]::DoEvents()
+        
+        Analyze-CleanableFiles   # Item 3 (Analise de Arquivos)
+        Analyze-RegistryIssues   # Item 4 (Analise de Registro)
+        
         $script:cleanupTabHasBeenAnalyzed = $true
-        Update-Status "Analise inicial da limpeza concluida."
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+
+    # --- LÓGICA 2: Aba de Softwares (Lista de Apps Instalados) ---
+    elseif ($currentTabName -eq "Softwares" -and (-not $script:softwaresTabHasBeenAnalyzed)) {
+        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        Update-Status "Carregando lista completa de softwares e atualizações..."
+        [System.Windows.Forms.Application]::DoEvents()
+
+        # 1. Atualiza a lista de programas instalados no Windows (Registro/Store)
+        Update-RegisteredAppsList 
+        
+        # 2. Busca apps desatualizados no Chocolatey
+        Scan-OutdatedChocoApps 
+        
+        # 3. Sincroniza as cores (Verde/Branco) da árvore de instalação com base no que foi encontrado
+        Populate-AppsTreeView
+        
+        $script:softwaresTabHasBeenAnalyzed = $true
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+	
+    # --- LÓGICA 3: Aba de Otimizacao (Bloatware) ---
+    elseif ($currentTabName -eq "Otimizacao e Bloatware" -and (-not $script:debloatTabHasBeenAnalyzed)) {
+        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        Update-Status "Verificando aplicativos nativos (Bloatware)..."
+        [System.Windows.Forms.Application]::DoEvents()
+
+        Analyze-Bloatware         # Item 2 (Bloatware)
+        
+        $script:debloatTabHasBeenAnalyzed = $true
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
     }
 })
-# #############################################################################
-# ####### FIM DA ASSOCIACAO DE EVENTOS #######
-# #############################################################################
 
-# --- Inicializacao do Formulario ---
+# =============================================================================
+# LOGICA DO TIMER DE INATIVIDADE
+# =============================================================================
+
+# 1. CRIA O OBJETO TIMER (Crucial: Deve acontecer antes de definir propriedades)
+$script:shutdownTimer = New-Object System.Windows.Forms.Timer
+$script:shutdownTimer.Interval = 1000 
+
+# 2. Define o alvo inicial
+$script:shutdownTargetTime = (Get-Date).AddMinutes(15)
+
+# 3. Define a acao do Timer (BLOCO CORRIGIDO)
+$script:shutdownTimer.Add_Tick({
+    # 1. SEGURANcA TOTAL: Se o tempo alvo for nulo, recomeca a contagem e nao faz nada.
+    if (-not $script:shutdownTargetTime) { 
+        $script:shutdownTargetTime = (Get-Date).AddMinutes(15)
+        return 
+    }
+    
+    # 2. Se o Form nao estiver visivel (ainda carregando), nao faz nada.
+    if (-not $form.Visible) { return }
+	
+    # Se estiver rodando tarefa (Job), reseta o relógio
+    if ($script:executionJob -ne $null -and $script:executionJob.State -eq 'Running') {
+        $script:shutdownTargetTime = (Get-Date).AddMinutes(15)
+        return
+    }
+
+    $timeDifference = $script:shutdownTargetTime - (Get-Date)
+    
+    if ($timeDifference.TotalSeconds -le 0) {
+        $script:shutdownTimer.Stop()
+        Update-Status "Temporizador de inatividade atingido. Fechando..."
+        $form.Close()
+    } else {
+        # Atualiza Label (Lógica existente mantida)
+        try {
+            $lblArr = $form.Controls.Find('shutdownLabel', $true)
+            if ($lblArr -and $lblArr.Count -gt 0) {
+                $lbl = $lblArr[0]
+                $lbl.Text = "{0:mm\:ss}" -f $timeDifference
+                if ($timeDifference.TotalSeconds -le 60) { $lbl.ForeColor = [System.Drawing.Color]::Salmon } 
+                else { $lbl.ForeColor = $script:themeColors.Foreground }
+            }
+        } catch {}
+    }
+})
+# 4. Funcao de Reset
+$resetShutdownTimer = {
+    $script:shutdownTargetTime = (Get-Date).AddMinutes(15)
+    try {
+        $lblArr = $form.Controls.Find('shutdownLabel', $true)
+        if ($lblArr -and $lblArr.Count -gt 0) { $lblArr[0].ForeColor = $script:themeColors.Foreground }
+    } catch {}
+}
+
+# 5. Associa eventos de movimento para resetar o timer
+$form.Add_MouseMove($resetShutdownTimer)
+$form.Add_KeyDown($resetShutdownTimer)
+$mainAreaPanel.Add_MouseMove($resetShutdownTimer)
+$tabControl.Add_MouseMove($resetShutdownTimer)
+
+# --- INICIALIZACAO E EXIBICAO ---
+
+# 1. CRIAR O TIMER AGORA (Fora do evento, garantindo que existe)
+# Removemos qualquer referência anterior para garantir limpeza
+if ($script:initialScanTimer) { $script:initialScanTimer.Dispose(); $script:initialScanTimer = $null }
+$script:initialScanTimer = New-Object System.Windows.Forms.Timer
+$script:initialScanTimer.Interval = 100
+$script:initialScanTimer.Add_Tick({
+    $script:initialScanTimer.Stop()
+    Update-Status ">>> Interface carregada. Selecione a aba desejada. O Carregamento sera feito aba a aba"
+})
+
 $form.Add_Shown({
     $form.Activate()
+    
+    # Tenta baixar o icone (sem travar se falhar)
     try {
-        Update-Status "Baixando icone do cabecalho..."
-        $webClient = New-Object System.Net.WebClient
-        $webClient.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-        $imageData = $webClient.DownloadData($script:config.LogoUrl)
-		$memoryStream = [System.IO.MemoryStream]::new($imageData)
-        $titleIcon.Image = [System.Drawing.Image]::FromStream($memoryStream)
-        Update-Status "Icone carregado com sucesso."
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add("User-Agent", "Mozilla/5.0")
+        $imgData = $wc.DownloadData($script:config.LogoUrl)
+        $ms = [System.IO.MemoryStream]::new($imgData)
+        $titleIcon.Image = [System.Drawing.Image]::FromStream($ms)
     } catch {
-        Update-Status "AVISO: Nao foi possivel carregar o logo da URL: $($_.Exception.Message.Trim()). O icone nao sera exibido."
+        # Falha silenciosa no icone e aceitavel
     }
-    Populate-GodModeList
+    
+ Populate-GodModeList
     Set-FormTitleBarColor -Form $form -TitleBarBackgroundColor $script:themeColors.Accent -TitleBarTextColor $script:themeColors.ForegroundButton
-    Update-Status "Interface pronta. Disparando analises iniciais..."
-    $script:initialScanTimer.Interval = 100
-    $script:initialScanTimer.Start()
+    
+    Update-Status "Interface pronta. Iniciando analises..."
+    
+    # Inicia o timer que acabamos de criar acima
+    if ($script:initialScanTimer) {
+        $script:initialScanTimer.Start()
+    }
 	
-    $script:shutdownTimer.Start()
-
+	$script:shutdownTargetTime = (Get-Date).AddMinutes(15) 
+    if ($script:shutdownTimer) {
+        $script:shutdownTimer.Start()
+    }
+    
 })
 
 Apply-DarkTheme -Control $form
+$form.TopMost = $true  
 [void]$form.ShowDialog()
 $form.Dispose()
-

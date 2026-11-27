@@ -404,6 +404,80 @@ public class User32 {
 Add-Type -TypeDefinition $user32Source -ErrorAction SilentlyContinue
 [User32]::SetProcessDPIAware() | Out-Null
 
+# --- Tipos auxiliares: lista com botao "Executar" por item e WebClient com timeout ---
+if (-not ('AZRunListBox' -as [type])) {
+    $azTypesCode = @"
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Net;
+using System.Windows.Forms;
+
+public class AZWebClient : WebClient {
+    public int TimeoutMs = 20000;
+    protected override WebRequest GetWebRequest(Uri address) {
+        WebRequest r = base.GetWebRequest(address);
+        if (r != null) { r.Timeout = TimeoutMs; HttpWebRequest h = r as HttpWebRequest; if (h != null) h.ReadWriteTimeout = TimeoutMs; }
+        return r;
+    }
+}
+
+public class AZRunListBox : CheckedListBox {
+    public Color BtnBack = Color.FromArgb(109, 0, 239);
+    public Color BtnFore = Color.White;
+    public int RunIndex = -1;
+    public event EventHandler RunItem;
+    public AZRunListBox() { this.DoubleBuffered = true; }
+
+    Rectangle ButtonRect(Rectangle r) { return new Rectangle(r.X + 22, r.Y + 1, 32, Math.Max(10, r.Height - 2)); }
+
+    protected override void OnDrawItem(DrawItemEventArgs e) {
+        if (e.Index < 0 || e.Index >= Items.Count) return;
+        bool sel = (e.State & DrawItemState.Selected) != 0;
+        Color back = sel ? Color.FromArgb((BackColor.R * 2 + BtnBack.R) / 3, (BackColor.G * 2 + BtnBack.G) / 3, (BackColor.B * 2 + BtnBack.B) / 3) : BackColor;
+        using (SolidBrush b = new SolidBrush(back)) e.Graphics.FillRectangle(b, e.Bounds);
+        Point cp = new Point(e.Bounds.X + 4, e.Bounds.Y + (e.Bounds.Height - 13) / 2);
+        CheckBoxRenderer.DrawCheckBox(e.Graphics, cp, GetItemChecked(e.Index) ? System.Windows.Forms.VisualStyles.CheckBoxState.CheckedNormal : System.Windows.Forms.VisualStyles.CheckBoxState.UncheckedNormal);
+        Rectangle br = ButtonRect(e.Bounds);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath gp = RoundRect(br, 3))
+        using (SolidBrush bb = new SolidBrush(this.Enabled ? BtnBack : Color.Gray)) e.Graphics.FillPath(bb, gp);
+        using (Font f = new Font("Segoe UI Symbol", 7f, FontStyle.Bold))
+        using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        using (SolidBrush fb = new SolidBrush(BtnFore)) e.Graphics.DrawString("▶", f, fb, br, sf);
+        Rectangle tr = new Rectangle(br.Right + 8, e.Bounds.Y, Math.Max(10, e.Bounds.Width - br.Right - 10), e.Bounds.Height);
+        TextRenderer.DrawText(e.Graphics, Convert.ToString(Items[e.Index]), this.Font, tr, this.ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    static GraphicsPath RoundRect(Rectangle r, int rad) {
+        int d = rad * 2; GraphicsPath p = new GraphicsPath();
+        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure(); return p;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) {
+        int i = IndexFromPoint(e.Location);
+        if (e.Button == MouseButtons.Left && i >= 0 && i < Items.Count && ButtonRect(GetItemRectangle(i)).Contains(e.Location)) {
+            RunIndex = i;
+            if (RunItem != null) RunItem(this, EventArgs.Empty);
+            return;   // clique no botao nao marca/seleciona o item
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        int i = IndexFromPoint(e.Location);
+        bool over = (i >= 0 && i < Items.Count && ButtonRect(GetItemRectangle(i)).Contains(e.Location));
+        this.Cursor = over ? Cursors.Hand : Cursors.Default;
+        base.OnMouseMove(e);
+    }
+}
+"@
+    Add-Type -TypeDefinition $azTypesCode -ReferencedAssemblies System.Windows.Forms, System.Drawing -ErrorAction SilentlyContinue
+}
+
+
 $tokenPrivScript = @"
 using System;
 using System.Runtime.InteropServices;
@@ -493,6 +567,7 @@ function Get-AZDefaultSettings {
         Layout = "Classico"
         AutoAnalyze = $false
         RepoPath = ""
+        AlwaysOnTop = $true
         CustomApps = @()
     }
 }
@@ -667,6 +742,33 @@ function Set-AZFavicon {
     } catch { Update-Status "AVISO: nao foi possivel aplicar o favicon: $($_.Exception.Message)" }
 }
 
+# --- Fixar janela na frente (TopMost) ou tratar como janela normal ---
+function Update-AZPinButton {
+    if (-not $pinButton) { return }
+    if ($null -eq $script:hasMdl2) {
+        $script:hasMdl2 = [bool]((New-Object System.Drawing.Text.InstalledFontCollection).Families | Where-Object { $_.Name -eq 'Segoe MDL2 Assets' })
+    }
+    $on = [bool]$form.TopMost
+    if ($script:hasMdl2) {
+        $pinButton.Font = New-Object System.Drawing.Font("Segoe MDL2 Assets", 11)
+        $pinButton.Text = if ($on) { [string][char]0xE718 } else { [string][char]0xE77A }   # Pin / UnPin
+        $pinButton.Width = 40
+    } else {
+        $pinButton.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
+        $pinButton.Text = if ($on) { "Fixa" } else { "Livre" }
+        $pinButton.Width = 48
+    }
+    $toolTipAccess.SetToolTip($pinButton, $(if ($on) { "Janela FIXA na frente das outras. Clique para tratar como janela normal." } else { "Janela normal. Clique para fixar na frente das outras." }))
+}
+
+function Set-AZTopMost([bool]$On, [bool]$Save = $true) {
+    $form.TopMost = $On
+    $script:settings.AlwaysOnTop = $On
+    Update-AZPinButton
+    if ($Save) { [void](Save-AZSettings) }
+    Update-Status $(if ($On) { "Janela fixada na frente das outras." } else { "Janela tratada como normal (pode ficar atras de outras)." })
+}
+
 # --- Icones das abas (glifos Segoe MDL2 Assets desenhados em bitmaps; sem arquivos externos) ---
 function Set-AZTabIcons {
     if (-not $tabControl -or $tabControl.TabPages.Count -eq 0) { return }
@@ -713,6 +815,7 @@ function Apply-AZTheme {
     $form.SuspendLayout()
     try { Apply-DarkTheme -Control $form } finally { $form.ResumeLayout($true) }
     Set-AZTabIcons
+    Set-AZTreeRunIcons
     # Cores de status (instalado/atualizacao) dependem do tema: reaplica nas listas ja carregadas
     try {
         $warn = Get-AZSemanticColor 'Warn'
@@ -1123,6 +1226,12 @@ function Enable-FormDragging {
     })
 }
 
+function New-AZCheckedList {
+    # Lista de tarefas com botao "Executar" na frente de cada item (cai para a lista comum se o tipo nao existir)
+    if ('AZRunListBox' -as [type]) { return (New-Object AZRunListBox) }
+    return (New-Object System.Windows.Forms.CheckedListBox)
+}
+
 function Apply-DarkTheme {
     param(
         [System.Windows.Forms.Control]$Control
@@ -1196,6 +1305,12 @@ if ($Control -is [System.Windows.Forms.Button]) {
         }
     }
 
+    if ($Control.GetType().Name -eq "AZRunListBox") {
+        $Control.BtnBack = $script:themeColors.Accent
+        $Control.BtnFore = $script:themeColors.ForegroundButton
+        $Control.Invalidate()
+    }
+
     if ($Control.Controls.Count -gt 0) {
         foreach ($childControl in $Control.Controls) {
             Apply-DarkTheme -Control $childControl
@@ -1240,7 +1355,8 @@ function Update-Status($message) {
                 $statusBox.AppendText("$logLine`r`n")
                 $statusBox.ScrollToCaret()
             }
-            if ($form.InvokeRequired) { $form.Invoke($append) } else { & $append }
+            # ($append e um delegate [Action]: invoca com .Invoke(); "& $append" nao funciona com delegate e o erro era engolido pelo catch)
+            if ($form.InvokeRequired) { [void]$form.Invoke($append) } else { $append.Invoke() }
         }
     } catch { }   # janela fechando: nao deve derrubar a tarefa
     if ($script:logWriter) { try { $script:logWriter.WriteLine($logLine) } catch { } }
@@ -1339,7 +1455,10 @@ function Run-Task($description, $action) {
             if ($action -is [string]) {
                 $action = [scriptblock]::Create($action.Trim())
             }
-            $result = & $action
+            # Em tarefas de fundo, Update-Status emite "LOG:..." na saida. Antes tudo isso era capturado em $result e
+            # PERDIDO (so apareciam "Iniciando" e "OK"). Agora as linhas LOG: seguem para o log e o resto vira o resultado.
+            $result = $null
+            & $action | ForEach-Object { if ($_ -is [string] -and $_.StartsWith('LOG:')) { $_ } else { $result = $_ } }
             if ($result -is [string] -and $result -eq "CANCELADO") {
                 $script:taskResults[$description] = "CANCELADO"
                 Update-Status "AVISO: A tarefa '$description' foi cancelada pelo usuario."
@@ -1512,7 +1631,7 @@ function Download-File-Robust {
     $webClient = $null
     try {
         # Criamos a nossa nova ferramenta de download
-        $webClient = New-Object System.Net.WebClient
+        $webClient = if ('AZWebClient' -as [type]) { New-Object AZWebClient } else { New-Object System.Net.WebClient }   # com timeout de 20 s
 
         # Adicionamos os mesmos cabecalhos de navegador que estavamos usando antes
         $webClient.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
@@ -1546,7 +1665,7 @@ function Get-Image-List-From-Url {
     $webClient = $null
     try {
         # --- ABORDAGEM FINAL: Usando WebClient para ler o HTML ---
-        $webClient = New-Object System.Net.WebClient
+        $webClient = if ('AZWebClient' -as [type]) { New-Object AZWebClient } else { New-Object System.Net.WebClient }
         
         $webClient.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
         $webClient.Headers.Add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8")
@@ -1991,41 +2110,145 @@ function Configure-System-Wallpaper {
     }
 }
 
+function Add-TeamsBackgroundImage {
+    # O Teams (classico e novo) so lista fundos personalizados no formato <GUID>.png + <GUID>_thumb.png (miniatura 280x158).
+    # Qualquer outro nome e ignorado, por isso a imagem e convertida/renomeada aqui.
+    param([string]$SourcePath, [string[]]$DestDirs)
+    $bytes = [System.IO.File]::ReadAllBytes($SourcePath)             # le para memoria: nao trava o arquivo de origem
+    $ms = New-Object System.IO.MemoryStream(, $bytes)
+    $src = [System.Drawing.Image]::FromStream($ms)
+    try {
+        # Imagem principal: mantem a proporcao e limita a 1920 de largura
+        $w = $src.Width; $h = $src.Height
+        if ($w -gt 1920) { $h = [int][math]::Round($h * 1920 / $w); $w = 1920 }
+        $main = New-Object System.Drawing.Bitmap($w, $h)
+        $g = [System.Drawing.Graphics]::FromImage($main)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.DrawImage($src, 0, 0, $w, $h); $g.Dispose()
+
+        # Miniatura 280x158: preenche (cover) com corte central
+        $tw = 280; $th = 158
+        $scale = [math]::Max($tw / $src.Width, $th / $src.Height)
+        $dw = [int][math]::Ceiling($src.Width * $scale); $dh = [int][math]::Ceiling($src.Height * $scale)
+        $thumb = New-Object System.Drawing.Bitmap($tw, $th)
+        $g2 = [System.Drawing.Graphics]::FromImage($thumb)
+        $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g2.DrawImage($src, [int](($tw - $dw) / 2), [int](($th - $dh) / 2), $dw, $dh); $g2.Dispose()
+
+        $guid = [guid]::NewGuid().ToString()
+        foreach ($dir in $DestDirs) {
+            $main.Save((Join-Path $dir "$guid.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            $thumb.Save((Join-Path $dir "${guid}_thumb.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        $main.Dispose(); $thumb.Dispose()
+        return $guid
+    } finally { $src.Dispose(); $ms.Dispose() }
+}
+
 function Configure-Teams-Backgrounds {
-    Test-NetConnectionSafe
-    Stop-Process-AndWait -processName "msteams"; Stop-Process-AndWait -processName "ms-teams"
-	$imageLinks = Get-Image-List-From-Url -Url $script:config.TeamsBackgroundsUrl
-    if ($imageLinks.Count -eq 0) { throw "Nenhuma imagem de fundo para o Teams foi encontrada." }
-    $tempThumbDir = Join-Path $env:TEMP "TeamsThumbs_$(Get-Random)"; New-Item -Path $tempThumbDir -ItemType Directory -Force | Out-Null
-    $installForm = New-Object System.Windows.Forms.Form; $installForm.Text = "Selecione os Fundos de Tela para Instalar"; $installForm.Size = New-Object System.Drawing.Size(640, 520); $installForm.StartPosition = "CenterParent"
-    $flowInstall = New-Object System.Windows.Forms.FlowLayoutPanel; $flowInstall.Dock = "Fill"; $flowInstall.AutoScroll = $true
-    $panelButtons = New-Object System.Windows.Forms.Panel; $panelButtons.Height = 30; $panelButtons.Dock = "Bottom"
-    $installButton = New-Object System.Windows.Forms.Button; $installButton.Text = "Instalar Selecionados"; $installButton.Dock = "Fill"
-    $selectAllButton = New-Object System.Windows.Forms.Button; $selectAllButton.Text = "Marcar Todos"; $selectAllButton.Dock = "Left"
-    $panelButtons.Controls.AddRange(@($selectAllButton, $installButton))
-    $allCheckBoxes = @()
-    foreach ($imageFile in $imageLinks) {
-        if ([string]::IsNullOrWhiteSpace($imageFile)) { continue }
-        $encodedImageFileForUrl = [System.Web.HttpUtility]::UrlPathEncode(($imageFile | Split-Path -Leaf)); $imageUrl = "$($script:config.TeamsBackgroundsUrl.TrimEnd('/'))/$encodedImageFileForUrl"; $thumbPath = Join-Path $tempThumbDir ($imageFile | Split-Path -Leaf)
-        try { Download-File-Robust -Url $imageUrl -OutFile $thumbPath -RefererUrl $script:config.TeamsBackgroundsUrl } catch { continue }
-        $groupBox = New-Object System.Windows.Forms.GroupBox; $groupBox.Size = New-Object System.Drawing.Size(180, 140)
-        $pictureBox = New-Object System.Windows.Forms.PictureBox; $pictureBox.Dock = "Fill"; $pictureBox.SizeMode = "Zoom"
-        $imageBytes = [System.IO.File]::ReadAllBytes($thumbPath); 
-		$memoryStream = [System.IO.MemoryStream]::new($imageBytes); 
-		$pictureBox.Image = [System.Drawing.Image]::FromStream($memoryStream)
-        $decodedImageFile = [System.Web.HttpUtility]::UrlDecode($imageFile)
-        $friendlyName = ($decodedImageFile -replace '\.(png|jpg|jpeg|bmp|gif)$', '') -replace '[-_]', ' '
-        $checkBox = New-Object System.Windows.Forms.CheckBox; $checkBox.Text = $friendlyName; $checkBox.Dock = "Bottom"; $checkBox.Tag = $imageFile
-        $allCheckBoxes += $checkBox; $groupBox.Controls.AddRange(@($pictureBox, $checkBox)); $flowInstall.Controls.Add($groupBox)
+    Show-LoadingOverlay -Message "Fechando o Teams e preparando..."
+    Stop-Process-AndWait -processName "msteams"; Stop-Process-AndWait -processName "ms-teams"; Stop-Process-AndWait -processName "Teams"
+
+    # --- Pastas de destino (Teams novo e/ou classico) ---
+    $targets = New-Object System.Collections.Generic.List[string]
+    $newPkg = Get-AppxPackage -Name "MSTeams" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($newPkg) { $targets.Add((Join-Path $env:LOCALAPPDATA "Packages\$($newPkg.PackageFamilyName)\LocalCache\Microsoft\MSTeams\Backgrounds\Uploads")) }
+    if (Test-Path (Join-Path $env:APPDATA "Microsoft\Teams")) { $targets.Add((Join-Path $env:APPDATA "Microsoft\Teams\Backgrounds\Uploads")) }
+    if ($targets.Count -eq 0) { Hide-LoadingOverlay; throw "Microsoft Teams nao encontrado neste usuario (nem o novo, nem o classico). Abra o Teams ao menos uma vez e tente de novo." }
+
+    # --- Galeria online (opcional: sem rede ou sem lista, ainda e possivel usar imagens proprias) ---
+    $items = New-Object System.Collections.Generic.List[object]   # @{ Name; Path }
+    $tempDir = Join-Path $env:TEMP "TeamsThumbs_$(Get-Random)"; New-Item -Path $tempDir -ItemType Directory -Force | Out-Null
+    try {
+        try {
+            $imageLinks = @(Get-Image-List-From-Url -Url $script:config.TeamsBackgroundsUrl)
+            $n = 0
+            foreach ($imageFile in $imageLinks) {
+                if ([string]::IsNullOrWhiteSpace($imageFile)) { continue }
+                $n++
+                try { $script:loadingOverlay.Controls[0].Controls["LoadingLabel"].Text = "Baixando galeria: imagem $n de $($imageLinks.Count)..." } catch {}
+                [System.Windows.Forms.Application]::DoEvents()
+                $leaf = ($imageFile | Split-Path -Leaf)
+                $decoded = [System.Web.HttpUtility]::UrlDecode($leaf)
+                $imageUrl = "$($script:config.TeamsBackgroundsUrl.TrimEnd('/'))/$([System.Web.HttpUtility]::UrlPathEncode($decoded))"
+                $local = Join-Path $tempDir ($decoded -replace '[\\/:*?"<>|]', '_')
+                try { Download-File-Robust -Url $imageUrl -OutFile $local -RefererUrl $script:config.TeamsBackgroundsUrl } catch { continue }
+                $items.Add(@{ Name = (($decoded -replace '\.(png|jpg|jpeg|bmp|gif|webp)$', '') -replace '[-_]', ' '); Path = $local })
+            }
+        } catch { Update-Status "AVISO: galeria online indisponivel ($($_.Exception.Message)). Voce ainda pode adicionar imagens proprias." }
+
+        # --- Dialogo de selecao ---
+        $dlg = New-Object System.Windows.Forms.Form
+        $dlg.Text = "Fundos do Microsoft Teams"; $dlg.Size = New-Object System.Drawing.Size(700, 560); $dlg.StartPosition = "CenterScreen"; $dlg.TopMost = $true
+        $flow = New-Object System.Windows.Forms.FlowLayoutPanel; $flow.Dock = "Fill"; $flow.AutoScroll = $true
+        $bar = New-Object System.Windows.Forms.Panel; $bar.Height = 36; $bar.Dock = "Bottom"
+        $btnOk = New-Object System.Windows.Forms.Button; $btnOk.Text = "Instalar Selecionados"; $btnOk.Dock = "Fill"
+        $btnAll = New-Object System.Windows.Forms.Button; $btnAll.Text = "Marcar Todos"; $btnAll.Dock = "Left"; $btnAll.Width = 120
+        $btnAdd = New-Object System.Windows.Forms.Button; $btnAdd.Text = "Adicionar minhas imagens..."; $btnAdd.Dock = "Left"; $btnAdd.Width = 200
+        $bar.Controls.AddRange(@($btnOk, $btnAdd, $btnAll))
+        $dlg.Controls.AddRange(@($flow, $bar))
+        $script:teamsChecks = New-Object System.Collections.ArrayList
+        $script:teamsFlow = $flow; $script:teamsStreams = New-Object System.Collections.ArrayList
+
+        $script:teamsAddItem = {
+            param($name, $path, [bool]$checked)
+            try {
+                $bytes = [System.IO.File]::ReadAllBytes($path)
+                $st = New-Object System.IO.MemoryStream(, $bytes); [void]$script:teamsStreams.Add($st)
+                $img = [System.Drawing.Image]::FromStream($st)
+            } catch { return }
+            $gb = New-Object System.Windows.Forms.GroupBox; $gb.Size = New-Object System.Drawing.Size(200, 150)
+            $pb = New-Object System.Windows.Forms.PictureBox; $pb.Dock = "Fill"; $pb.SizeMode = "Zoom"; $pb.Image = $img
+            $cb = New-Object System.Windows.Forms.CheckBox; $cb.Text = $name; $cb.Dock = "Bottom"; $cb.Tag = $path; $cb.Checked = $checked
+            $gb.Controls.AddRange(@($pb, $cb)); $script:teamsFlow.Controls.Add($gb); [void]$script:teamsChecks.Add($cb)
+        }
+        foreach ($it in $items) { & $script:teamsAddItem $it.Name $it.Path $false }
+
+        $btnAll.Add_Click({ foreach ($c in $script:teamsChecks) { $c.Checked = $true } })
+        $btnAdd.Add_Click({
+            $ofd = New-Object System.Windows.Forms.OpenFileDialog
+            $ofd.Title = "Escolha as imagens de fundo"; $ofd.Multiselect = $true
+            $ofd.Filter = "Imagens (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif"
+            if ($ofd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                foreach ($p in $ofd.FileNames) { & $script:teamsAddItem ([System.IO.Path]::GetFileNameWithoutExtension($p)) $p $true }
+            }
+        })
+        $btnOk.Add_Click({ $fm = $this.FindForm(); $fm.DialogResult = [System.Windows.Forms.DialogResult]::OK; $fm.Close() })
+        Apply-DarkTheme -Control $dlg
+        Hide-LoadingOverlay
+        $res = $dlg.ShowDialog($form)
+        $selected = @($script:teamsChecks | Where-Object { $_.Checked } | ForEach-Object { @{ Name = $_.Text; Path = "$($_.Tag)" } })
+        $dlg.Dispose()
+        foreach ($s in $script:teamsStreams) { try { $s.Dispose() } catch {} }
+        if ($res -ne [System.Windows.Forms.DialogResult]::OK -or $selected.Count -eq 0) { return "CANCELADO" }
+
+        # --- Instalacao ---
+        foreach ($tg in $targets) { New-Item -Path $tg -ItemType Directory -Force | Out-Null }
+        Show-LoadingOverlay -Message "Instalando fundos no Teams..."
+        Update-Status "Instalando $($selected.Count) imagem(ns) de fundo em $($targets.Count) pasta(s) do Teams..."
+        $okCount = 0; $failed = New-Object System.Collections.Generic.List[string]; $i = 0
+        foreach ($s in $selected) {
+            $i++
+            try { $script:loadingOverlay.Controls[0].Controls["LoadingLabel"].Text = "Instalando $i de $($selected.Count): $($s.Name)" } catch {}
+            [System.Windows.Forms.Application]::DoEvents()
+            try {
+                $guid = Add-TeamsBackgroundImage -SourcePath $s.Path -DestDirs $targets.ToArray()
+                # Confirma que os 2 arquivos (imagem + miniatura) realmente existem em todos os destinos
+                $allThere = $true
+                foreach ($tg in $targets) { if (-not ((Test-Path (Join-Path $tg "$guid.png")) -and (Test-Path (Join-Path $tg "${guid}_thumb.png")))) { $allThere = $false } }
+                if ($allThere) { $okCount++; Update-Status "--> '$($s.Name)' instalado e verificado." } else { $failed.Add($s.Name); Update-Status "ERRO: '$($s.Name)': arquivos nao encontrados apos a copia." }
+            } catch { $failed.Add($s.Name); Update-Status "ERRO: falha ao instalar '$($s.Name)': $($_.Exception.Message.Trim())" }
+        }
+        Hide-LoadingOverlay
+        $resumo = "Fundos do Teams: $okCount de $($selected.Count) instalado(s) e verificado(s) em:`n" + (($targets | ForEach-Object { "- $_" }) -join "`n")
+        if ($failed.Count -gt 0) { $resumo += "`n`nFalharam: $($failed -join ', ')" }
+        if ($okCount -gt 0) { $resumo += "`n`nAbra o Teams > Efeitos de fundo: as imagens aparecem entre as personalizadas." }
+        Update-Status ($resumo -replace "`n", " | ")
+        [System.Windows.Forms.MessageBox]::Show($form, $resumo, "Fundos do Teams", "OK", $(if ($okCount -gt 0) { "Information" } else { "Error" })) | Out-Null
+        if ($okCount -eq 0) { throw "Nenhuma imagem foi instalada." }    } finally {
+        Hide-LoadingOverlay
+        Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
     }
-    $selectAllButton.Add_Click({ $allCheckBoxes.ForEach({$_.Checked = $true}) }); $installButton.Add_Click({ $installForm.DialogResult = [System.Windows.Forms.DialogResult]::OK; $installForm.Close() }); $installForm.Controls.AddRange(@($flowInstall, $panelButtons))
-    if ($installForm.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { Remove-Item -Path $tempThumbDir -Recurse -Force; return "CANCELADO" }
-    $selectedImagesToInstall = $allCheckBoxes | Where-Object { $_.Checked } | ForEach-Object { $_.Tag }; $installForm.Dispose()
-    if ($selectedImagesToInstall.Count -eq 0) { Remove-Item -Path $tempThumbDir -Recurse -Force; return "CANCELADO" }
-    $classicTeamsBgPath = Join-Path $env:APPDATA "Microsoft\Teams\Backgrounds\Uploads"; $newTeamsPackage = Get-AppxPackage -Name "MSTeams" | Select-Object -First 1; $newTeamsBgPath = if ($newTeamsPackage) { Join-Path $env:LOCALAPPDATA "Packages\$($newTeamsPackage.PackageFamilyName)\LocalCache\Microsoft\MSTeams\Backgrounds\Uploads" } else { $null }
-    New-Item -Path $classicTeamsBgPath -ItemType Directory -Force | Out-Null; if ($newTeamsBgPath) { New-Item -Path $newTeamsBgPath -ItemType Directory -Force | Out-Null }
-    Update-Status "Instalando $($selectedImagesToInstall.Count) imagens de fundo..."; foreach ($imageFile in $selectedImagesToInstall) { $sourcePath = Join-Path $tempThumbDir $imageFile; if (-not (Test-Path $sourcePath)) { continue }; try { if (Test-Path $classicTeamsBgPath) { Copy-Item -Path $sourcePath -Destination (Join-Path $classicTeamsBgPath $imageFile) -Force; Update-Status "--> '$imageFile' instalado para Teams Classico." }; if ($newTeamsBgPath -and (Test-Path $newTeamsBgPath)) { Copy-Item -Path $sourcePath -Destination (Join-Path $newTeamsBgPath $imageFile) -Force; Update-Status "--> '$imageFile' instalado para Novo Teams." } } catch { Update-Status "ERRO: Falha ao copiar '$imageFile'. Motivo: $($_.Exception.Message.Trim())" } }
-    Update-Status "Instalacao concluida. Reinicie o Microsoft Teams."; $script:rebootRequired = $true; Remove-Item -Path $tempThumbDir -Recurse -Force
 }
 
 function Force-WindowsUpdates {
@@ -2098,6 +2321,231 @@ function Force-WindowsUpdates {
     $script:rebootRequired = $true
 }
 
+# --- Versao do Windows: diagnostico, remocao de travas e atualizacao forcada para a ultima versao ---
+function Get-AZWindowsVersionInfo {
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $prod = "$($cv.ProductName)"; if ([int]$cv.CurrentBuild -ge 22000) { $prod = $prod -replace 'Windows 10', 'Windows 11' }   # o registro mantem "Windows 10" no Windows 11
+    return [pscustomobject]@{ Product = $prod; Display = "$($cv.DisplayVersion)"; Build = "$($cv.CurrentBuild).$($cv.UBR)"; BuildNum = [int]$cv.CurrentBuild }
+}
+
+function Show-WindowsUpdateStatus {
+    $v = Get-AZWindowsVersionInfo
+    Update-Status "--> Windows: $($v.Product) $($v.Display) (build $($v.Build))"
+    $pol = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate"
+    $names = @('TargetReleaseVersion', 'TargetReleaseVersionInfo', 'ProductVersion', 'DeferFeatureUpdates', 'DeferFeatureUpdatesPeriodInDays', 'PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime', 'DisableOSUpgrade', 'WUServer', 'WUStatusServer')
+    $found = 0
+    if (Test-Path $pol) {
+        $p = Get-ItemProperty -Path $pol -ErrorAction SilentlyContinue
+        foreach ($n in $names) { if ($null -ne $p.$n -and "$($p.$n)" -ne '') { $found++; Update-Status "    TRAVA (politica): $n = $($p.$n)" } }
+    }
+    $ux = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction SilentlyContinue
+    foreach ($n in @('PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime', 'PauseUpdatesExpiryTime')) { if ($ux -and $null -ne $ux.$n -and "$($ux.$n)" -ne '') { $found++; Update-Status "    PAUSA (configuracoes): $n = $($ux.$n)" } }
+    if ($found -eq 0) { Update-Status "--> Nenhuma trava de versao/adiamento/pausa encontrada no registro." }
+    else { Update-Status "--> $found item(ns) podem impedir a atualizacao de versao. Use 'Liberar versao do Windows'." }
+    if (Test-Path $pol) {
+        $p2 = Get-ItemProperty -Path $pol -ErrorAction SilentlyContinue
+        if ($p2.WUServer) { Update-Status "AVISO: este PC usa servidor WSUS ($($p2.WUServer)); as versoes liberadas dependem do WSUS/TI." }
+    }
+    Update-Status "    Dica: se as travas voltarem apos remover, uma GPO/Intune da empresa esta reaplicando."
+}
+
+function Remove-WindowsUpdateVersionLock {
+    param([switch]$NoConfirm)
+    if (-not $NoConfirm -and -not (Confirm-Action "Remover as travas de versao do Windows Update (versao de destino/25H2, adiamentos e pausa de atualizacoes de recurso)?`n`nIsso libera o PC para receber a versao mais recente.")) { return "CANCELADO" }
+    $pol = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate"
+    $names = @('TargetReleaseVersion', 'TargetReleaseVersionInfo', 'ProductVersion', 'DeferFeatureUpdates', 'DeferFeatureUpdatesPeriodInDays', 'PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime', 'DisableOSUpgrade')
+    $removed = 0
+    if (Test-Path $pol) {
+        foreach ($n in $names) {
+            if ($null -ne (Get-ItemProperty -Path $pol -Name $n -ErrorAction SilentlyContinue).$n) {
+                Remove-ItemProperty -Path $pol -Name $n -Force -ErrorAction Stop
+                $removed++; Update-Status "    removido: $n"
+            }
+        }
+    }
+    $uxPath = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+    foreach ($n in @('PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime')) {
+        if ((Test-Path $uxPath) -and $null -ne (Get-ItemProperty -Path $uxPath -Name $n -ErrorAction SilentlyContinue).$n) {
+            Remove-ItemProperty -Path $uxPath -Name $n -Force -ErrorAction SilentlyContinue; $removed++; Update-Status "    removida pausa: $n"
+        }
+    }
+    Update-Status "--> $removed trava(s) removida(s)."
+    try { Restart-Service -Name wuauserv -Force -ErrorAction Stop } catch { Update-Status "AVISO: nao foi possivel reiniciar o servico wuauserv: $($_.Exception.Message)" }
+    # Confere se alguma politica reaplicou os valores
+    $back = @(); if (Test-Path $pol) { $pp = Get-ItemProperty -Path $pol; foreach ($n in $names) { if ($null -ne $pp.$n) { $back += $n } } }
+    if ($back.Count -gt 0) { Update-Status "AVISO: $($back -join ', ') voltou(aram): uma GPO/Intune esta aplicando a trava. Ajuste na origem (TI)." }
+    $pp2 = Get-ItemProperty -Path $pol -ErrorAction SilentlyContinue; if ($pp2) { if ($pp2.WUServer) { Update-Status "AVISO: PC aponta para WSUS ($($pp2.WUServer)); a versao liberada depende do servidor." } }
+}
+
+function Install-LatestWindowsFeatureUpdate {
+    $v = Get-AZWindowsVersionInfo
+    if ($v.BuildNum -lt 22000) { throw "Esta opcao e para Windows 11 (build atual: $($v.Build))." }
+    if (-not (Confirm-Action "Atualizar para a ULTIMA versao do Windows 11 (versao atual: $($v.Display), build $($v.Build))?`n`nO AZTools vai remover travas de versao e usar o Assistente de Instalacao oficial da Microsoft. Pode levar de 30 min a 2 h e o PC vai pedir para reiniciar.`n`nSalve seus trabalhos antes de continuar.")) { return "CANCELADO" }
+
+    [void](Remove-WindowsUpdateVersionLock -NoConfirm)
+
+    $freeGB = [math]::Round((Get-PSDrive -Name $env:SystemDrive.TrimEnd(':')).Free / 1GB, 1)
+    if ($freeGB -lt 20) { throw "Espaco livre insuficiente em $($env:SystemDrive): $freeGB GB (minimo recomendado: 20 GB). Libere espaco e tente novamente." }
+
+    Test-NetConnectionSafe
+    $dir = Join-Path $env:TEMP ("AZTools_W11UA_" + [guid]::NewGuid().ToString("N"))
+    New-Item -Path $dir -ItemType Directory -Force | Out-Null
+    $exe = Join-Path $dir "Windows11InstallationAssistant.exe"
+    try {
+        Update-Status "--> Baixando o Assistente de Instalacao do Windows 11 (Microsoft)..."
+        Download-File-Robust -Url "https://go.microsoft.com/fwlink/?linkid=2171764" -OutFile $exe
+        if (-not (Test-Path $exe) -or (Get-Item $exe).Length -lt 1MB) { throw "Download do assistente incompleto." }
+        $sig = Get-AuthenticodeSignature -FilePath $exe
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw "Assinatura digital do assistente invalida (status: $($sig.Status)). Execucao cancelada por seguranca."
+        }
+        Update-Status "--> Assinatura digital da Microsoft verificada."
+        # Executa fora do AZTools (o assistente tem o proprio processo e continua mesmo se a janela for fechada).
+        # O arquivo fica na pasta temporaria enquanto o assistente roda; nao apagamos aqui.
+        Start-Process -FilePath $exe -ArgumentList "/QuietInstall /SkipEULA /auto upgrade /NoRestartAutoReboot" | Out-Null
+        $script:rebootRequired = $true
+        Update-Status "--> Assistente iniciado em segundo plano. Ele baixa e prepara a ultima versao do Windows 11 e pede reinicio ao terminar."
+        Update-Status "    Acompanhe o progresso pelo Windows Update (Configuracoes > Windows Update) ou pela pasta $($env:SystemDrive)\`$WINDOWS.~BT."
+        [System.Windows.Forms.MessageBox]::Show("Assistente de Instalacao iniciado.`n`nEle roda em segundo plano (30 min a 2 h) e vai pedir reinicio para concluir a atualizacao. Voce pode continuar usando o PC.", "Atualizacao do Windows", "OK", "Information") | Out-Null
+    } catch {
+        Update-Status "ERRO no assistente: $($_.Exception.Message). Tentando pelo servico do Windows Update (UsoClient)..."
+        foreach ($c in 'StartScan', 'StartDownload', 'StartInstall') { try { & "$env:SystemRoot\System32\UsoClient.exe" $c } catch {} ; Start-Sleep -Seconds 2 }
+        Update-Status "--> Busca/instalacao solicitadas ao Windows Update. Verifique em Configuracoes > Windows Update."
+        $script:rebootRequired = $true
+    }
+}
+
+function Test-DirectoryIntegration {
+    # Valida se a maquina e o usuario atual estao integrados ao Active Directory (local) e/ou ao Microsoft Entra ID (Azure AD)
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $partOfDomain = [bool]$cs.PartOfDomain
+    $domain = "$($cs.Domain)"
+
+    # dsregcmd /status: fonte oficial do estado de ingresso no Entra ID
+    $ds = @{}
+    try {
+        foreach ($line in @(& "$env:SystemRoot\System32\dsregcmd.exe" /status 2>$null)) {
+            if ("$line" -match '^\s*([A-Za-z0-9 ]+?)\s*:\s*(.+?)\s*$') { if (-not $ds.ContainsKey($Matches[1])) { $ds[$Matches[1]] = $Matches[2] } }
+        }
+    } catch { Update-Status "AVISO: nao foi possivel executar dsregcmd: $($_.Exception.Message)" }
+    $aadJoined = ($ds['AzureAdJoined'] -eq 'YES')
+    $dsDomain  = ($ds['DomainJoined'] -eq 'YES')
+    $workplace = ($ds['WorkplaceJoined'] -eq 'YES')
+    $enterprise = ($ds['EnterpriseJoined'] -eq 'YES')
+
+    if ($workplace -and -not $aadJoined) { Update-Status "    (WorkplaceJoined=YES: ha uma conta de trabalho/escola registrada neste PC, sem ingresso completo)" }
+    Update-Status "--> Maquina: $($env:COMPUTERNAME)"
+    # --- Estado da maquina ---
+    $mode = if ($partOfDomain -and $aadJoined) { "HIBRIDO: ingressado no Active Directory local E no Entra ID (Hybrid Join)" }
+            elseif ($partOfDomain)             { "ACTIVE DIRECTORY local (domain join) - dominio: $domain" }
+            elseif ($aadJoined)                { "ENTRA ID (Azure AD Join, somente nuvem)" }
+            elseif ($enterprise)               { "Enterprise Join (DRS local)" }
+            elseif ($workplace)                { "Entra ID REGISTRADO (Workplace Join / dispositivo pessoal) - nao e ingresso completo" }
+            else                               { "NAO INTEGRADA (grupo de trabalho: $domain)" }
+    Update-Status "--> Integracao da maquina: $mode"
+    if ($partOfDomain) { Update-Status "    Dominio AD: $domain (dsregcmd DomainJoined=$($ds['DomainJoined']))" }
+    if ($domain -match '^aadds\.' -or $domain -match '\.onmicrosoft\.com$') { Update-Status "    Observacao: o nome do dominio sugere Microsoft Entra Domain Services (AD gerenciado pela Microsoft, sincronizado com o Entra ID)." }
+    if (($aadJoined -or $workplace) -and ($ds['TenantName'] -or $ds['TenantId'])) {
+        Update-Status "    Entra ID - Tenant: $($ds['TenantName']) | TenantId: $($ds['TenantId']) | DeviceId: $($ds['DeviceId'])"
+        $prt = $ds['AzureAdPrt']
+        if ($prt) { Update-Status "    Token SSO (PRT): $prt$(if ($prt -eq 'NO') { ' - o usuario atual nao tem SSO do Entra ID (entre novamente / verifique conectividade)' })" }
+    }
+    if ($ds['MdmUrl']) { Update-Status "    Gerenciamento de dispositivo (MDM/Intune): SIM ($($ds['MdmUrl']))" } else { Update-Status "    Gerenciamento de dispositivo (MDM/Intune): nao detectado" }
+
+    # --- Conectividade com o controlador de dominio (AD local) ---
+    if ($partOfDomain) {
+        try {
+            $dc = @(& "$env:SystemRoot\System32\nltest.exe" "/dsgetdc:$domain" 2>$null) | Where-Object { $_ -match '^\s*DC:' } | Select-Object -First 1
+            if ($dc) { Update-Status "    Controlador de dominio encontrado: $(($dc -replace '^\s*DC:\s*', '').Trim())" }
+            else { Update-Status "AVISO: nenhum controlador de dominio respondeu (fora da rede da empresa/VPN desligada?)." }
+        } catch { Update-Status "AVISO: nltest falhou: $($_.Exception.Message)" }
+        try {
+            if (Test-ComputerSecureChannel) { Update-Status "    Canal seguro com o dominio: OK" }
+            else { Update-Status "AVISO: canal seguro com o dominio QUEBRADO (relacao de confianca da maquina). Pode exigir Test-ComputerSecureChannel -Repair com credencial de dominio." }
+        } catch { Update-Status "    Canal seguro: nao verificado ($($_.Exception.Message))" }
+    }
+
+    # --- Usuario atual ---
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $sid = "$($id.User.Value)"
+    $upn = ""
+    try { $upn = (& "$env:SystemRoot\System32\whoami.exe" /upn 2>$null | Select-Object -First 1) } catch {}
+    $userType = if ($sid -like 'S-1-12-1-*') { "ENTRA ID (conta da nuvem)" }
+                elseif ($env:USERDOMAIN -and $env:USERDOMAIN -ne $env:COMPUTERNAME -and $partOfDomain) { "ACTIVE DIRECTORY (conta de dominio $($env:USERDOMAIN))" }
+                elseif ($env:USERDOMAIN -eq 'AzureAD') { "ENTRA ID (conta da nuvem)" }
+                else { "LOCAL (conta da propria maquina)" }
+    Update-Status "--> Usuario atual: $($id.Name) | tipo: $userType$(if ($upn) { " | UPN: $upn" })"
+    Update-Status "    SID: $sid"
+    if ($ds['NgcSet']) { Update-Status "    Windows Hello for Business configurado: $($ds['NgcSet'])" }
+
+    # --- Veredito ---
+    if (-not $partOfDomain -and -not $aadJoined -and -not $workplace -and -not $enterprise) {
+        Update-Status "=== RESULTADO: maquina e usuario NAO estao integrados ao Active Directory nem ao Entra ID. ==="
+    } elseif ($userType -like 'LOCAL*') {
+        Update-Status "=== RESULTADO: maquina integrada ($mode), mas o usuario atual e LOCAL (nao usa credencial corporativa). ==="
+    } else {
+        Update-Status "=== RESULTADO: maquina e usuario integrados ($userType). ==="
+    }
+}
+# --- Saudacao: chama a pessoa pelo nome (AD, Entra ID ou conta local) ao abrir ---
+# Coleta em runspace de fundo (AUTOSSUFICIENTE): consulta ao AD pode demorar fora da rede da empresa.
+$script:userNameWork = {
+    $user = $env:USERNAME; $dom = $env:USERDOMAIN; $comp = $env:COMPUTERNAME
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $type = if ($sid -like 'S-1-12-1-*' -or $dom -eq 'AzureAD') { 'Entra' } elseif ($dom -and $dom -ne $comp) { 'AD' } else { 'Local' }
+    $upn = ""; try { $upn = "$(& "$env:SystemRoot\System32\whoami.exe" /upn 2>$null | Select-Object -First 1)" } catch {}
+    $display = ""; $given = ""
+    if ($type -eq 'AD') {
+        try {
+            $s = New-Object System.DirectoryServices.DirectorySearcher
+            $s.Filter = "(&(objectCategory=person)(sAMAccountName=$($user -replace '[\\*()\x00]', '')))"
+            $s.ClientTimeout = [TimeSpan]::FromSeconds(4); $s.ServerPageTimeLimit = [TimeSpan]::FromSeconds(4)
+            [void]$s.PropertiesToLoad.Add('displayname'); [void]$s.PropertiesToLoad.Add('givenname')
+            $r = $s.FindOne()
+            if ($r) { $display = "$($r.Properties['displayname'][0])"; $given = "$($r.Properties['givenname'][0])" }
+        } catch { }
+    } elseif ($type -eq 'Entra') {
+        try {
+            $k = "HKLM:\SOFTWARE\Microsoft\IdentityStore\Cache\$sid\IdentityCache\$sid"
+            if (Test-Path $k) { $p = Get-ItemProperty $k; $display = "$($p.DisplayName)"; if (-not $upn) { $upn = "$($p.UserName)" } }
+        } catch { }
+    } else {
+        try { $display = "$((Get-CimInstance Win32_UserAccount -Filter "Name='$user' AND Domain='$comp'" -ErrorAction Stop).FullName)" } catch { }
+    }
+    $ti = (Get-Culture).TextInfo
+    $nameFromText = {
+        param($txt)
+        $txt = "$txt".Trim()
+        if (-not $txt) { return "" }
+        if ($txt -match ',') { $txt = ($txt -split ',', 2)[1].Trim() }          # "Sobrenome, Nome"
+        $first = ($txt -split '[\s._\-]+' | Where-Object { $_ })[0]
+        if ($first) { return $ti.ToTitleCase($first.ToLower()) } else { return "" }
+    }
+    $first = if ($given) { $ti.ToTitleCase($given.Split(' ')[0].ToLower()) } else { & $nameFromText $display }
+    if (-not $first) { $first = & $nameFromText $(if ($upn) { ($upn -split '@')[0] } else { $user }) }
+    if (-not $display) { $display = $first }
+    return @{ Type = $type; Display = $display; First = $first; Upn = $upn }
+}
+
+function Set-AZGreeting($info, [bool]$Log = $true) {
+    if (-not $info -or -not $info.First) { return }
+    $script:userInfo = $info
+    $hello = "Ol$([char]0xE1), $($info.First)"
+    $titleLabel.Text = "$($form.Text)   |   $hello"
+    $tipoTxt = switch ($info.Type) { 'AD' { 'conta Active Directory' } 'Entra' { 'conta Entra ID' } default { 'conta local' } }
+    if ($Log) { Update-Status "$hello! ($tipoTxt$(if ($info.Upn) { ": $($info.Upn)" }))" }
+}
+
+function Show-AZGreeting {
+    # 1) imediato, sem rede: nome derivado do login; 2) refinado em segundo plano com o nome real do AD/Entra
+    $ti = (Get-Culture).TextInfo
+    $quickFirst = ($env:USERNAME -split '[._\-\s]+' | Where-Object { $_ })[0]
+    if ($quickFirst) { Set-AZGreeting @{ Type = 'Local'; Display = $quickFirst; First = $ti.ToTitleCase($quickFirst.ToLower()); Upn = "" } $false }
+    Start-AZAsync -Work $script:userNameWork -OnDone {
+        param($r)
+        if ($r -and $r.Count -gt 0) { Set-AZGreeting $r[0] $true }
+    } -OnError { param($m) Update-Status "AVISO: nao foi possivel obter o nome do usuario ($m)." }
+}
 function Create-SingleWebShortcut {
     param(
         [string]$ShortcutName
@@ -4156,6 +4604,7 @@ function Populate-AppsTreeView {
         # Lookarounds no lugar de \b: nomes como "Notepad++" passam a casar corretamente.
         function New-AppNode($appName, $categoryNode, $chocoPackage, [bool]$isCustom = $false, [bool]$isShared = $false) {
             $node = New-Object System.Windows.Forms.TreeNode("$appName")
+            $node.ImageIndex = 0; $node.SelectedImageIndex = 0   # botao executar
             $node.Tag = $appName   # nome original: usado para localizar a tarefa mesmo apos o texto ser anotado
             $pkgKey = if ($chocoPackage) { "$chocoPackage".ToLower() } else { $null }
 
@@ -4190,9 +4639,11 @@ function Populate-AppsTreeView {
         foreach ($s in @($script:config.WebShortcuts)) {
             $sn = New-Object System.Windows.Forms.TreeNode($(if ($s.Shared) { "Criar Atalho: $($s.Name) [compartilhado]" } elseif ($s.Custom) { "Criar Atalho: $($s.Name) [personalizado]" } else { "Criar Atalho: $($s.Name)" }))
             $sn.Tag = "Criar Atalho: $($s.Name)"
+            $sn.ImageIndex = 0; $sn.SelectedImageIndex = 0
             $shortcuts.Nodes.Add($sn) | Out-Null
         }
 
+        foreach ($c in @($recomm, $optional, $remoteAccess, $shortcuts)) { $c.ImageIndex = 1; $c.SelectedImageIndex = 1 }
         $appsTreeView.Nodes.AddRange(@($recomm, $optional, $remoteAccess, $shortcuts))
         $appsTreeView.ExpandAll()
         if ($appsTreeView.Nodes.Count -gt 0) { $appsTreeView.Nodes[0].EnsureVisible() }
@@ -5135,7 +5586,7 @@ function Start-Execution {
     $script:loadingOverlay.Controls.Add($loadingLabel)
     $script:loadingOverlay.Show($form)
 
-    $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache', 'Invoke-NativeCapture', 'Install-CustomUrlApp', 'ConvertTo-PSLiteral' )
+    $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Get-AZWindowsVersionInfo', 'Show-WindowsUpdateStatus', 'Test-DirectoryIntegration', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache', 'Invoke-NativeCapture', 'Install-CustomUrlApp', 'ConvertTo-PSLiteral' )
 
     $functionDefinitions = @{}
     $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = (Get-Content "function:$_") } }   
@@ -5352,6 +5803,12 @@ $settingsButton.Size = New-Object System.Drawing.Size(45, $titleBar.Height)
 $settingsButton.Dock = "Right"
 $settingsButton.Name = "SettingsButton"
 
+$pinButton = New-Object System.Windows.Forms.Button
+$pinButton.Text = ""
+$pinButton.Size = New-Object System.Drawing.Size(40, $titleBar.Height)
+$pinButton.Dock = "Right"
+$pinButton.Name = "PinButton"
+
 $accessButton = New-Object System.Windows.Forms.Button
 $accessButton.Text = "Entrar"
 $accessButton.Size = New-Object System.Drawing.Size(110, $titleBar.Height)
@@ -5359,7 +5816,7 @@ $accessButton.Dock = "Right"
 $accessButton.Name = "AccessButton"
 $toolTipAccess = New-Object System.Windows.Forms.ToolTip
 
-@($closeButtonTitle, $maximizeButton, $minimizeButton, $settingsButton, $accessButton) | ForEach-Object {
+@($closeButtonTitle, $maximizeButton, $minimizeButton, $settingsButton, $accessButton, $pinButton) | ForEach-Object {
     $_.FlatStyle = 'Flat'
     $_.ForeColor = $script:themeColors.Foreground
     $_.FlatAppearance.BorderSize = 0
@@ -5381,7 +5838,8 @@ $accessButton.Add_Click({
         $m.Show($accessButton, (New-Object System.Drawing.Point(0, $accessButton.Height)))
     } else { Invoke-AZLogin }
 })
-$titleBar.Controls.AddRange(@($accessButton, $settingsButton, $minimizeButton, $maximizeButton, $closeButtonTitle, $titleIcon, $titleLabel))
+$pinButton.Add_Click({ Set-AZTopMost (-not $form.TopMost) $true })
+$titleBar.Controls.AddRange(@($pinButton, $accessButton, $settingsButton, $minimizeButton, $maximizeButton, $closeButtonTitle, $titleIcon, $titleLabel))
 
 Enable-FormDragging -Control $titleBar -Form $form
 Enable-FormDragging -Control $titleLabel -Form $form
@@ -5464,11 +5922,11 @@ $featuresContainerPanel.Controls.Add($featuresMainPanelGroup, 0, 2)
 
 $windowsFeaturesTabPage.Controls.Add($featuresContainerPanel)
 
-$systemCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Sistema e Configuracao" (New-Object System.Windows.Forms.CheckedListBox)
-$maintenanceCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Manutencao e Reparacao" (New-Object System.Windows.Forms.CheckedListBox)
+$systemCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Sistema e Configuracao" (New-AZCheckedList)
+$maintenanceCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Manutencao e Reparacao" (New-AZCheckedList)
 
 # Aba Personalizacao
-$personalizationCheckedListBox = Create-TitledControlPanel $personalizationTabPage "Tarefas de Personalizacao" (New-Object System.Windows.Forms.CheckedListBox)
+$personalizationCheckedListBox = Create-TitledControlPanel $personalizationTabPage "Tarefas de Personalizacao" (New-AZCheckedList)
 
 # Aba Otimizacao e Bloatware
 $debloatTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $debloatTablePanel.Dock = "Fill"; $debloatTablePanel.ColumnCount = 2
@@ -5478,7 +5936,7 @@ $debloatTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle
 $debloatTablePanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null
 
 $debloatTabPage.Controls.Add($debloatTablePanel)
-$debloatCheckedListBox = Create-TitledControlPanel $debloatTablePanel "Tarefas de Otimizacao" (New-Object System.Windows.Forms.CheckedListBox)
+$debloatCheckedListBox = Create-TitledControlPanel $debloatTablePanel "Tarefas de Otimizacao" (New-AZCheckedList)
 $bloatwarePanel = Create-ListViewManagementPanel "Gerenciar apps nativos" "Verificar Status" "Aplicar Acoes"
 $bloatwarePanel.Control.Name = 'bloatwareListView'
 $bloatwarePanel.Control.Add_ColumnClick({ Sort-ListView @args })
@@ -5551,7 +6009,7 @@ $endpointInfoLabel.Padding = New-Object System.Windows.Forms.Padding(5)
 $endpointInfoLabel.ForeColor = (Get-AZSemanticColor 'Info')
 $endpointContainerPanel.Controls.Add($endpointInfoLabel) # Adiciona o label na primeira linha
 
-$endpointSecurityCheckedListBox = Create-TitledControlPanel $endpointContainerPanel "Instalacao de Agente de Seguranca" (New-Object System.Windows.Forms.CheckedListBox)
+$endpointSecurityCheckedListBox = Create-TitledControlPanel $endpointContainerPanel "Instalacao de Agente de Seguranca" (New-AZCheckedList)
 
 # Aba Softwares
 $softwaresTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $softwaresTablePanel.Dock = "Fill"; $softwaresTablePanel.ColumnCount = 2
@@ -5757,7 +6215,11 @@ $systemTasks = [ordered]@{
     "Instalar .NET Framework 3.5"              = { Install-DotNetFX35 }
     "Instalar .NET Framework 4.8"              = { Install-DotNetFX48 }
     "Instalar DirectX"                         = { Install-DirectX }
-    "Definir Versao de Destino do Windows (25H2)" = { Set-TargetReleaseVersion }
+    "Travar Windows na versao 25H2 (impede atualizar para versoes mais novas)" = { Set-TargetReleaseVersion }
+    "Validar integracao com Active Directory / Entra ID (resultado no log)" = { Test-DirectoryIntegration }
+    "Diagnosticar versao do Windows e travas de atualizacao (resultado no log)" = { Show-WindowsUpdateStatus }
+    "Liberar versao do Windows (remove trava 25H2, adiamentos e pausas)" = @{ Action = { Remove-WindowsUpdateVersionLock }; Interactive = $true }
+    "Atualizar para a ULTIMA versao do Windows 11 (forcar - Assistente da Microsoft)" = @{ Action = { Install-LatestWindowsFeatureUpdate }; Interactive = $true }
     "Forcar Todas as Atualizacoes do Windows (Vai pedir para reiniciar)"  = { Force-WindowsUpdates }
     "Resumo do Sistema (Modelo, Serial, Windows, RAM, Disco, Uptime)" = { Show-SystemSummary }
     "Exportar Inventario de Softwares (CSV na Area de Trabalho)"      = { Export-SoftwareInventory }
@@ -5766,7 +6228,7 @@ $systemTasks = [ordered]@{
 $personalizationTasks = [ordered]@{
     "Configurar Tema e Barra de Tarefas"       = { Configure-System-ThemeAndTaskbar }
     "Configurar Wallpaper do Windows (com Selecao)" = @{ Action = { Configure-System-Wallpaper }; Interactive = $true }
-    "Instalar Fundos do Microsoft Teams (AINDA NAO FUNCIONA)"  = @{ Action = { Configure-Teams-Backgrounds }; Interactive = $true }
+    "Instalar Fundos do Microsoft Teams"  = @{ Action = { Configure-Teams-Backgrounds }; Interactive = $true }
 }
 
 $debloatTasks = [ordered]@{
@@ -5802,6 +6264,66 @@ $endpointSecurityTasks = [ordered]@{
     "Instalar Trend Micro (Subscricao Paga)" = { Install-TrendMicroAgent -SubscriptionType "Paga" -ActivationUrl "https://wfbs-svc-nabu.trendmicro.com/scansource_br:f80e424527c74decad12f7d4f519d706/download/en/view/activation_mgclink?id=c_PkZgH9vGVgXwp4nTZjNxJY8zsDLWE7eI8Z1sxW3282gCYv7DtA0WUrTcF8c6SDZV2aACx-Y0C4aHBbLJp4IssPsmadDKR42iBZKqHWmGfxsVb0U7F234d8D50LOwUPwNjqOk_SFeDWXv6xZUh3SQ%3D%3D&store=1&pscd=wzjvpzqa" }
 }
 
+# --- Botao "Executar" por item (lista) e icone de execucao (arvore de softwares) ---
+function Invoke-AZRunSingle([string]$Name, $Definition) {
+    if (-not $Definition) { Update-Status "AVISO: tarefa '$Name' nao encontrada."; return }
+    if ($script:executionJob -and $script:executionJob.State -eq 'Running') { Update-Status "AVISO: ja existe uma execucao em andamento. Aguarde terminar."; return }
+    if (-not (Confirm-Action "Executar agora este item?`n`n$Name" "Executar item")) { return }
+    $tasks = [System.Collections.ArrayList]::new()
+    [void]$tasks.Add(@{ Name = $Name; Definition = $Definition })
+    Start-Execution -CustomTasks $tasks
+}
+
+function Set-AZTreeRunIcons {
+    # Icone 0 = botao "executar" (play); icone 1 = vazio (categorias). Recolorido conforme o tema.
+    if (-not $appsTreeView) { return }
+    try {
+        $il = New-Object System.Windows.Forms.ImageList
+        $il.ColorDepth = [System.Windows.Forms.ColorDepth]::Depth32Bit; $il.ImageSize = New-Object System.Drawing.Size(20, 18)
+        $bmp = New-Object System.Drawing.Bitmap(20, 18, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'
+        $brush = New-Object System.Drawing.SolidBrush($script:themeColors.Accent)
+        $g.FillRectangle($brush, 1, 2, 18, 14)
+        $fg = New-Object System.Drawing.SolidBrush($script:themeColors.ForegroundButton)
+        $font = New-Object System.Drawing.Font("Segoe UI Symbol", 8, [System.Drawing.FontStyle]::Bold)
+        $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+        $g.DrawString([string][char]0x25B6, $font, $fg, (New-Object System.Drawing.RectangleF(1, 2, 18, 14)), $sf)
+        $g.Dispose(); $brush.Dispose(); $fg.Dispose(); $font.Dispose(); $sf.Dispose()
+        [void]$il.Images.Add($bmp)
+        [void]$il.Images.Add((New-Object System.Drawing.Bitmap(20, 18, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)))
+        $old = $appsTreeView.ImageList; $appsTreeView.ImageList = $il; if ($old) { $old.Dispose() }
+    } catch { }
+}
+
+$appsTreeView.Add_MouseDown({
+    param($sender, $e)
+    if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+    $h = $sender.HitTest($e.X, $e.Y)
+    if ($h.Node -and $h.Location -eq [System.Windows.Forms.TreeViewHitTestLocations]::Image -and $h.Node.Nodes.Count -eq 0) {
+        $name = if ($h.Node.Tag) { [string]$h.Node.Tag } else { $h.Node.Text }
+        $def = if ($script:appTasks.Contains($name)) { $script:appTasks[$name] } elseif ($script:shortcutTasks.Contains($name)) { $script:shortcutTasks[$name] } else { $null }
+        Invoke-AZRunSingle $name $def
+    }
+})
+Set-AZTreeRunIcons
+
+# Clique no botao de execucao de uma lista: executa so aquele item
+function Register-AZRunHandlers {
+    $pairs = @(
+        @($systemCheckedListBox, 'system'), @($maintenanceCheckedListBox, 'maintenance'), @($personalizationCheckedListBox, 'personalization'),
+        @($debloatCheckedListBox, 'debloat'), @($endpointSecurityCheckedListBox, 'endpoint'))
+    foreach ($p in $pairs) {
+        $lb = $p[0]; $lb.Tag = $p[1]
+        if ($lb.GetType().Name -eq 'AZRunListBox') {
+            $lb.Add_RunItem({
+                $name = "$($this.Items[$this.RunIndex])"
+                $tbl = switch ($this.Tag) { 'system' { $systemTasks } 'maintenance' { $maintenanceTasks } 'personalization' { $personalizationTasks } 'debloat' { $debloatTasks } default { $endpointSecurityTasks } }
+                Invoke-AZRunSingle $name $tbl[$name]
+            })
+        }
+    }
+}
+
 # --- Populacao Inicial dos Controles ---
 $systemTasks.Keys | ForEach-Object { $systemCheckedListBox.Items.Add($_, $false) }
 $maintenanceTasks.Keys | ForEach-Object { $maintenanceCheckedListBox.Items.Add($_, $false) }
@@ -5809,6 +6331,7 @@ $personalizationTasks.Keys | ForEach-Object { $personalizationCheckedListBox.Ite
 Populate-AppsTreeView
 $debloatTasks.Keys | ForEach-Object { $debloatCheckedListBox.Items.Add($_, $false) }
 $endpointSecurityTasks.Keys | ForEach-Object { $endpointSecurityCheckedListBox.Items.Add($_, $false) }
+Register-AZRunHandlers
 Add-ListViewColumns $bloatwarePanel.Control @("(#)", "Nome", "Status")
 
 
@@ -6285,6 +6808,7 @@ function Load-AZCfgUi {
     $ui.StartupCheck.Checked = [bool]$w.StartWithWindows
     $ui.SoundsCheck.Checked = [bool]$w.SoundsEnabled
     $ui.AutoCheck.Checked = [bool]$w.AutoAnalyze
+    $ui.TopCheck.Checked = [bool]$w.AlwaysOnTop
     $ui.LayoutCombo.SelectedItem = $(if ($script:layoutModels.Contains("$($w.Layout)")) { "$($w.Layout)" } else { "Classico" })
     foreach ($evt in @('Open', 'Start', 'Success', 'Error')) {
         $row = $ui.Sounds[$evt]; $spec = "$($w["Sound$evt"])"
@@ -6310,6 +6834,7 @@ function Save-AZCfgUi {
         # Sons
         $w.SoundsEnabled = $ui.SoundsCheck.Checked
         $w.AutoAnalyze = $ui.AutoCheck.Checked
+        $w.AlwaysOnTop = $ui.TopCheck.Checked
         foreach ($evt in @('Open', 'Start', 'Success', 'Error')) { $w["Sound$evt"] = Get-AZCfgSoundSpec $evt }
         # Iniciar com o Windows
         $want = $ui.StartupCheck.Checked
@@ -6321,6 +6846,7 @@ function Save-AZCfgUi {
 
         Apply-AZTheme
         Apply-AZLayout
+        Set-AZTopMost ([bool]$w.AlwaysOnTop) $false
         Set-AZLogo
         Set-AZFavicon
         Apply-DarkTheme -Control $ui.Dialog
@@ -6475,7 +7001,8 @@ function Show-AZConfigurator {
         $sel = "$($script:cfgUi.LayoutCombo.SelectedItem)"
         if ($sel) { $script:cfgUi.LayoutDesc.Text = $script:layoutModels[$sel]; $script:cfgWork.Layout = $sel }
     })
-    $gLay.Controls.AddRange(@($ui.LayoutCombo, $ui.LayoutDesc))
+    $ui.TopCheck = New-Object System.Windows.Forms.CheckBox; $ui.TopCheck.Text = "Manter a janela sempre na frente"; $ui.TopCheck.Location = New-Object System.Drawing.Point(320, 25); $ui.TopCheck.Width = 260
+    $gLay.Controls.AddRange(@($ui.LayoutCombo, $ui.LayoutDesc, $ui.TopCheck))
     $scroll.Controls.Add($gLay)
 
     # ---------------- Botoes inferiores ----------------
@@ -6515,6 +7042,7 @@ $script:initialScanTimer.Add_Tick({
 $form.Add_Shown({
     $form.Activate()
     Update-AZAccessUi
+    Show-AZGreeting      # "Ola, <nome>" na barra de titulo e no log
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
     
     # Logo e favicon (personalizados no Configurador, ou o logo padrao online)
@@ -6541,6 +7069,6 @@ $form.Add_Shown({
 
 Apply-DarkTheme -Control $form
 Apply-AZLayout
-$form.TopMost = $true
+Set-AZTopMost ([bool]$script:settings.AlwaysOnTop) $false
 [void]$form.ShowDialog()
 $form.Dispose()

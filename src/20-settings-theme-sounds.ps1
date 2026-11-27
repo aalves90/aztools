@@ -8,7 +8,7 @@ $script:startupTaskName = "AZTools"
 $script:startupDir      = Join-Path $env:ProgramData "AZTools"
 
 $script:themePresets = [ordered]@{
-    "Roxo (Padrao)"   = @{ FormBackground = "#2D2D30"; ControlBackground = "#3E3E42"; ControlBorder = "#555555"; Foreground = "#F1F1F1"; Accent = "#6D00EF" }
+    "Roxo (Padrão)"   = @{ FormBackground = "#2D2D30"; ControlBackground = "#3E3E42"; ControlBorder = "#555555"; Foreground = "#F1F1F1"; Accent = "#6D00EF" }
     "Azul Escuro"     = @{ FormBackground = "#1B2430"; ControlBackground = "#273244"; ControlBorder = "#3D4B63"; Foreground = "#EAF0F8"; Accent = "#1E6FD9" }
     "Verde Escuro"    = @{ FormBackground = "#1E2A24"; ControlBackground = "#2B3B33"; ControlBorder = "#46594F"; Foreground = "#ECF5EF"; Accent = "#1F9D55" }
     "Vermelho Escuro" = @{ FormBackground = "#2B1F21"; ControlBackground = "#3D2C2F"; ControlBorder = "#5C4246"; Foreground = "#F7EDEE"; Accent = "#C62839" }
@@ -17,16 +17,16 @@ $script:themePresets = [ordered]@{
 }
 
 function Get-AZDefaultSettings {
-    $d = $script:themePresets["Roxo (Padrao)"]
+    $d = $script:themePresets["Roxo (Padrão)"]
     return @{
-        Theme = "Roxo (Padrao)"
+        Theme = "Roxo (Padrão)"
         FormBackground = $d.FormBackground; ControlBackground = $d.ControlBackground; ControlBorder = $d.ControlBorder
         Foreground = $d.Foreground; Accent = $d.Accent
         LogoPath = ""; FaviconPath = ""
         StartWithWindows = $false
         SoundsEnabled = $true
         SoundOpen = "None"; SoundStart = "System:Asterisk"; SoundSuccess = "System:Asterisk"; SoundError = "System:Hand"
-        Layout = "Classico"
+        Layout = "Clássico"
         AutoAnalyze = $false
         RepoPath = ""
         AlwaysOnTop = $true
@@ -46,10 +46,16 @@ function Get-AZDefaultSettings {
 
 # Modelos de layout disponiveis (nome -> descricao exibida no Configurador)
 $script:layoutModels = [ordered]@{
-    "Classico"                 = "Abas no topo e log de execucao embaixo (layout original)."
-    "Log Lateral"              = "Abas ocupam a area principal e o log fica em uma coluna a direita."
+    "Clássico"                 = "Abas no topo e log de execução embaixo (layout original)."
+    "Log Lateral"              = "Abas ocupam a área principal e o log fica em uma coluna a direita."
     "Log Compacto"             = "Abas ocupam quase toda a janela; o log vira uma faixa baixa embaixo."
     "Abas Laterais"            = "Menu de abas na lateral esquerda, com o log em faixa embaixo."
+}
+
+function ConvertTo-AZPlain([string]$s) {
+    # texto sem acentos e em minusculas: compara nomes de itens/temas/layouts independente de acentuacao
+    if ($null -eq $s) { return "" }
+    return ([regex]::Replace($s.Normalize([System.Text.NormalizationForm]::FormD), '\p{M}', '')).ToLowerInvariant()
 }
 
 function Load-AZSettings {
@@ -62,7 +68,7 @@ function Load-AZSettings {
             }
         }
     } catch {
-        Write-Host "AVISO: nao foi possivel ler settings.json: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "AVISO: não foi possível ler settings.json: $($_.Exception.Message)" -ForegroundColor Yellow
         # Arquivo corrompido: guarda uma copia para diagnostico e segue com os padroes
         try { Copy-Item -LiteralPath $script:settingsFile -Destination "$($script:settingsFile).corrompido" -Force -ErrorAction SilentlyContinue } catch {}
     }
@@ -94,7 +100,12 @@ function Load-AZSettings {
     foreach ($pr in $pairs) { $v = "$($pr.V)"; if ($pr.N -match '^(tpl|quick)\|.{1,60}$' -and $v.Length -ge 1 -and $v.Length -le 8 -and $v -notmatch '[\x00-\x1F]') { $hi[$pr.N] = $v } }
     $s.HomeIcons = $hi
     $s.HomeHidden = @(@($s.HomeHidden) | Where-Object { "$_" -match '^(tpl|quick)\|.{1,60}$' } | ForEach-Object { "$_" } | Select-Object -First 200)
-    if (-not $script:layoutModels.Contains("$($s.Layout)")) { $s.Layout = "Classico" }
+    # nomes salvos antes da revisao de portugues (sem acento) continuam valendo
+    foreach ($pair in @(@('Layout', $script:layoutModels), @('Theme', $script:themePresets))) {
+        $cur = "$($s[$pair[0]])"
+        if ($cur -and -not $pair[1].Contains($cur)) { foreach ($k in $pair[1].Keys) { if ((ConvertTo-AZPlain $k) -eq (ConvertTo-AZPlain $cur)) { $s[$pair[0]] = $k; break } } }
+    }
+    if (-not $script:layoutModels.Contains("$($s.Layout)")) { $s.Layout = "Clássico" }
     # Valida cores (hex #RRGGBB); valor invalido volta ao padrao
     $def = Get-AZDefaultSettings
     foreach ($c in 'FormBackground','ControlBackground','ControlBorder','Foreground','Accent') {
@@ -117,7 +128,7 @@ function Save-AZSettings {
         } else { [System.IO.File]::Move($tmp, $script:settingsFile) }
         return $true
     } catch {
-        Update-Status "ERRO ao salvar configuracoes: $($_.Exception.Message)"
+        Update-Status "ERRO ao salvar configurações: $($_.Exception.Message)"
         return $false
     }
 }
@@ -158,10 +169,10 @@ function Set-AZThemeColorsFromSettings {
 
 function Import-AZImage([string]$SourcePath, [string]$Kind) {
     # Copia o arquivo escolhido para a pasta de configuracoes e retorna o caminho da copia.
-    if (-not (Test-Path -LiteralPath $SourcePath)) { throw "Arquivo nao encontrado: $SourcePath" }
+    if (-not (Test-Path -LiteralPath $SourcePath)) { throw "Arquivo não encontrado: $SourcePath" }
     $ext = [System.IO.Path]::GetExtension($SourcePath).ToLower()
-    if ($ext -notin @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.ico')) { throw "Formato nao suportado ($ext). Use PNG, JPG, BMP, GIF ou ICO." }
-    if ((Get-Item -LiteralPath $SourcePath).Length -gt 5MB) { throw "Arquivo muito grande (maximo 5 MB)." }
+    if ($ext -notin @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.ico')) { throw "Formato não suportado ($ext). Use PNG, JPG, BMP, GIF ou ICO." }
+    if ((Get-Item -LiteralPath $SourcePath).Length -gt 5MB) { throw "Arquivo muito grande (máximo 5 MB)." }
     # Valida que o arquivo e realmente uma imagem
     if ($ext -eq '.ico') { $t = New-Object System.Drawing.Icon($SourcePath); $t.Dispose() }
     else { $img = [System.Drawing.Image]::FromFile($SourcePath); $img.Dispose() }
@@ -230,7 +241,7 @@ function Set-AZFavicon {
         } elseif ($script:defaultFormIcon) {
             $form.Icon = $script:defaultFormIcon
         }
-    } catch { Update-Status "AVISO: nao foi possivel aplicar o favicon: $($_.Exception.Message)" }
+    } catch { Update-Status "AVISO: não foi possível aplicar o favicon: $($_.Exception.Message)" }
 }
 
 # --- Fixar janela na frente (TopMost) ou tratar como janela normal ---
@@ -257,7 +268,7 @@ function Set-AZTopMost([bool]$On, [bool]$Save = $true) {
     $script:settings.AlwaysOnTop = $On
     Update-AZPinButton
     if ($Save) { [void](Save-AZSettings) }
-    Update-Status $(if ($On) { "Janela fixada na frente das outras." } else { "Janela tratada como normal (pode ficar atras de outras)." })
+    Update-Status $(if ($On) { "Janela fixada na frente das outras." } else { "Janela tratada como normal (pode ficar atrás de outras)." })
 }
 
 # --- Icones das abas (glifos Segoe MDL2 Assets desenhados em bitmaps; sem arquivos externos) ---
@@ -268,8 +279,8 @@ function Set-AZTabIcons {
         $useMdl2 = $fonts -contains 'Segoe MDL2 Assets'
         $fontName = if ($useMdl2) { 'Segoe MDL2 Assets' } else { 'Segoe UI Symbol' }
         # Ordem = ordem das abas. (MDL2 / alternativa Unicode caso a fonte nao exista)
-        $mdl2 = @(0xE80F, 0xE713, 0xE74D, 0xE771, 0xE71D, 0xE772, 0xE945, 0xEA18, 0xE734, 0xE8FD)
-        $uni  = @(0x2302, 0x2699, 0x2702, 0x270E, 0x25A3, 0x2328, 0x26A1, 0x26E8, 0x2605, 0x2630)
+        $mdl2 = @(0xE80F, 0xE713, 0xE74D, 0xE71D, 0xE772, 0xE945, 0xEA18, 0xE734, 0xE712, 0xE771, 0xE8FD)
+        $uni  = @(0x2302, 0x2699, 0x2702, 0x25A3, 0x2328, 0x26A1, 0x26E8, 0x2605, 0x22EE, 0x270E, 0x2630)
         $codes = if ($useMdl2) { $mdl2 } else { $uni }
         $script:tabGlyphs = @($codes | ForEach-Object { [string][char]$_ })
         $script:tabGlyphFontName = $fontName
@@ -295,9 +306,9 @@ function Set-AZTabIcons {
         $font.Dispose(); $brush.Dispose(); $sf.Dispose()
         $old = $tabControl.ImageList
         $tabControl.ImageList = $il
-        for ($i = 0; $i -lt $tabControl.TabPages.Count -and $i -lt $il.Images.Count; $i++) { $tabControl.TabPages[$i].ImageIndex = $i }
+        for ($i = 0; $i -lt $tabControl.TabPages.Count -and $i -lt $il.Images.Count; $i++) { $tabControl.TabPages[$i].ImageIndex = $(if ($tabControl.TabPages[$i].Tag -eq "AZSep") { -1 } else { $i }) }
         if ($old) { $old.Dispose() }
-    } catch { Write-Host "AVISO: icones das abas indisponiveis: $($_.Exception.Message)" -ForegroundColor Yellow }
+    } catch { Write-Host "AVISO: ícones das abas indisponíveis: $($_.Exception.Message)" -ForegroundColor Yellow }
 }
 
 function Apply-AZTheme {
@@ -351,9 +362,10 @@ function Apply-AZLayout {
                 $mainAreaPanel.Controls.SetChildIndex($tabControl, 0)
             }
             default {
-                $tabControl.Dock = 'Top'; $tabControl.Height = 400
-                $statusGroup.Dock = 'Fill'
-                $mainAreaPanel.Controls.SetChildIndex($statusGroup, 0)
+                # Classico: abas ocupam o espaco todo (antes: altura fixa de 400 px, que cortava a Home em tela cheia) e o log fica embaixo
+                $tabControl.Dock = 'Fill'
+                $statusGroup.Dock = 'Bottom'; $statusGroup.Height = 230
+                $mainAreaPanel.Controls.SetChildIndex($tabControl, 0)
             }
         }
     } finally {
@@ -487,7 +499,7 @@ try {
     $fs = New-Object System.IO.FileStream($logFile, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
     $script:logWriter = New-Object System.IO.StreamWriter($fs, (New-Object System.Text.UTF8Encoding($false)))
     $script:logWriter.AutoFlush = $true
-    $script:logWriter.WriteLine("--- Log de Execucao AZTools - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ---")
+    $script:logWriter.WriteLine("--- Log de Execução AZTools - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ---")
 } catch {
     Write-Host "AVISO: log em arquivo desativado ($($_.Exception.Message))." -ForegroundColor Yellow
     $script:logWriter = $null

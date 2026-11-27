@@ -54,6 +54,9 @@ $pinButton.Size = New-Object System.Drawing.Size(40, $titleBar.Height)
 $pinButton.Dock = "Right"
 $pinButton.Name = "PinButton"
 
+$updateButton = New-Object System.Windows.Forms.Button
+$updateButton.Text = "Atualizar"; $updateButton.Size = New-Object System.Drawing.Size(86, $titleBar.Height); $updateButton.Dock = "Right"; $updateButton.Name = "UpdateButton"; $updateButton.Visible = $false
+
 $accessButton = New-Object System.Windows.Forms.Button
 $accessButton.Text = "Entrar"
 $accessButton.Size = New-Object System.Drawing.Size(110, $titleBar.Height)
@@ -61,7 +64,7 @@ $accessButton.Dock = "Right"
 $accessButton.Name = "AccessButton"
 $toolTipAccess = New-Object System.Windows.Forms.ToolTip
 
-@($closeButtonTitle, $maximizeButton, $minimizeButton, $settingsButton, $accessButton, $pinButton) | ForEach-Object {
+@($closeButtonTitle, $maximizeButton, $minimizeButton, $settingsButton, $accessButton, $pinButton, $updateButton) | ForEach-Object {
     $_.FlatStyle = 'Flat'
     $_.ForeColor = $script:themeColors.Foreground
     $_.FlatAppearance.BorderSize = 0
@@ -78,13 +81,15 @@ $settingsButton.add_Click({ Show-AZConfigurator })
 $accessButton.Add_Click({
     if (Test-AZIsAdmin) {
         $m = New-Object System.Windows.Forms.ContextMenuStrip
-        [void]$m.Items.Add("Administracao (configuracao compartilhada)...", $null, { Show-AZAdmin })
-        [void]$m.Items.Add("Sair (voltar ao perfil Usuario)", $null, { Invoke-AZLogout })
+        [void]$m.Items.Add("Administração (configuração compartilhada)...", $null, { Show-AZAdmin })
+        [void]$m.Items.Add("Sair (voltar ao perfil Usuário)", $null, { Invoke-AZLogout })
         $m.Show($accessButton, (New-Object System.Drawing.Point(0, $accessButton.Height)))
     } else { Invoke-AZLogin }
 })
 $pinButton.Add_Click({ Set-AZTopMost (-not $form.TopMost) $true })
-$titleBar.Controls.AddRange(@($pinButton, $accessButton, $settingsButton, $minimizeButton, $maximizeButton, $closeButtonTitle, $titleIcon, $titleLabel))
+$updateButton.Add_Click({ Invoke-AZSelfUpdate })
+$toolTipAccess.SetToolTip($updateButton, "Há uma versão nova do AZTools. Clique para atualizar.")
+$titleBar.Controls.AddRange(@($updateButton, $pinButton, $accessButton, $settingsButton, $minimizeButton, $maximizeButton, $closeButtonTitle, $titleIcon, $titleLabel))
 
 Enable-FormDragging -Control $titleBar -Form $form
 Enable-FormDragging -Control $titleLabel -Form $form
@@ -105,6 +110,14 @@ $tabControl.Add_DrawItem({
         $sf.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
         $e.Graphics.FillRectangle($bgBrush, $e.Bounds)
         $textX = $e.Bounds.X + 10
+        $pageTag = $sender.TabPages[$e.Index].Tag
+        if ($pageTag -eq "AZSep") {
+            $e.Graphics.FillRectangle($bgBrush, $e.Bounds)
+            $penSep = New-Object System.Drawing.Pen($script:themeColors.ControlBorder)
+            $e.Graphics.DrawLine($penSep, $e.Bounds.X + 8, $e.Bounds.Y + [int]($e.Bounds.Height / 2), $e.Bounds.X + 50, $e.Bounds.Y + [int]($e.Bounds.Height / 2))
+            $e.Graphics.DrawString("BETA", $sender.Font, $fgBrush, (New-Object System.Drawing.RectangleF(($e.Bounds.X + 58), $e.Bounds.Y, 100, $e.Bounds.Height)), $sf)
+            $penSep.Dispose(); $bgBrush.Dispose(); $fgBrush.Dispose(); $sf.Dispose(); return
+        }
         if ($script:tabGlyphs -and $e.Index -lt $script:tabGlyphs.Count) {
             $gf = New-Object System.Drawing.Font($script:tabGlyphFontName, 14, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
             $e.Graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias
@@ -118,21 +131,26 @@ $tabControl.Add_DrawItem({
 })
 $homeTabPage = New-Object System.Windows.Forms.TabPage; $homeTabPage.Text = "Home"
 $script:homePanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$script:homePanel.Dock = "Fill"; $script:homePanel.AutoScroll = $true; $script:homePanel.WrapContents = $true; $script:homePanel.FlowDirection = "LeftToRight"
+$script:homePanel.Dock = "Fill"; $script:homePanel.WrapContents = $true; $script:homePanel.FlowDirection = "LeftToRight"
+# so rolagem vertical (a horizontal deixava a Home deslocada/cortada ao redimensionar)
+$script:homePanel.AutoScroll = $false; $script:homePanel.HorizontalScroll.Enabled = $false; $script:homePanel.HorizontalScroll.Visible = $false; $script:homePanel.HorizontalScroll.Maximum = 0; $script:homePanel.AutoScroll = $true
 $script:homePanel.Padding = New-Object System.Windows.Forms.Padding(10)
 $homeTabPage.Controls.Add($script:homePanel)
 $driversTabPage = New-Object System.Windows.Forms.TabPage; $driversTabPage.Text = "Drivers"
 $script:driversTabPage = $driversTabPage
-$systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutencao"
+$systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutenção"
 $filesTabPage = New-Object System.Windows.Forms.TabPage; $filesTabPage.Text = "Limpeza de Arquivos e Registros"
-$personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "(BETA) Personalizacao"
+$personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "Personalização (Beta)"
 $softwaresTabPage = New-Object System.Windows.Forms.TabPage; $softwaresTabPage.Text = "Softwares"
-$debloatTabPage = New-Object System.Windows.Forms.TabPage; $debloatTabPage.Text = "Otimizacao e Bloatware"
+$debloatTabPage = New-Object System.Windows.Forms.TabPage; $debloatTabPage.Text = "Otimização e Bloatware"
 $endpointSecurityTabPage = New-Object System.Windows.Forms.TabPage; $endpointSecurityTabPage.Text = "Endpoint Security"
 $godModeTabPage = New-Object System.Windows.Forms.TabPage; $godModeTabPage.Text = "God Mode"
-$windowsFeaturesTabPage = New-Object System.Windows.Forms.TabPage; $windowsFeaturesTabPage.Text = "(BETA) Recursos do Windows"
+$windowsFeaturesTabPage = New-Object System.Windows.Forms.TabPage; $windowsFeaturesTabPage.Text = "Recursos do Windows (Beta)"
 
-$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $personalizationTabPage, $softwaresTabPage, $driversTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $windowsFeaturesTabPage))
+# Abas estaveis primeiro; as Beta ficam juntas no fim, depois de um separador (que nao pode ser selecionado)
+$sepTabPage = New-Object System.Windows.Forms.TabPage; $sepTabPage.Text = "- BETA -"; $sepTabPage.Tag = "AZSep"
+$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $softwaresTabPage, $driversTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $sepTabPage, $personalizationTabPage, $windowsFeaturesTabPage))
+$tabControl.Add_Selecting({ param($s, $e) if ($e.TabPage -and $e.TabPage.Tag -eq "AZSep") { $e.Cancel = $true } })
 Set-AZTabIcons
 
 # --- Criacao e Populacao dos Controles das Abas ---
@@ -153,7 +171,7 @@ $featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle(
 $featuresContainerPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100))) | Out-Null
 
 $featuresInfoLabel = New-Object System.Windows.Forms.Label
-$featuresInfoLabel.Text = "Nota: A instalacao de recursos depende da saude do sistema. Em caso de erros, utilize as tarefas de reparo neste na aba Sistemas e Manutencao."
+$featuresInfoLabel.Text = "Nota: A instalação de recursos depende da saude do sistema. Em caso de erros, utilize as tarefas de reparo neste na aba Sistemas e Manutenção."
 $featuresInfoLabel.Dock = "Top"; $featuresInfoLabel.AutoSize = $true; $featuresInfoLabel.Padding = New-Object System.Windows.Forms.Padding(5); $featuresInfoLabel.ForeColor = (Get-AZSemanticColor 'Info')
 $featuresContainerPanel.Controls.Add($featuresInfoLabel, 0, 0)
 
@@ -166,7 +184,7 @@ $featuresContainerPanel.Controls.Add($featuresSearchBox, 0, 1)
 $windowsFeaturesListView = New-Object System.Windows.Forms.ListView; $windowsFeaturesListView.View = 'Details'; $windowsFeaturesListView.CheckBoxes = $true; $windowsFeaturesListView.FullRowSelect = $true
 $windowsFeaturesListView.Name = "featuresListView" 
 $windowsFeaturesListView.Add_ColumnClick({ Sort-ListView @args }) 
-$windowsFeaturesListView.Columns.Add("Nome Tecnico", 350) | Out-Null
+$windowsFeaturesListView.Columns.Add("Nome Técnico", 350) | Out-Null
 $windowsFeaturesListView.Columns.Add("Status", 100) | Out-Null
 $featuresMainPanelGroup = (Create-TitledControlPanel $featuresContainerPanel "Recursos Opcionais do Windows" $windowsFeaturesListView -ExtraButtonText "Analisar Recursos" -ExtraButtonAction { Check-WindowsFeaturesStatus }).Parent
 
@@ -174,11 +192,11 @@ $featuresContainerPanel.Controls.Add($featuresMainPanelGroup, 0, 2)
 
 $windowsFeaturesTabPage.Controls.Add($featuresContainerPanel)
 
-$systemCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Sistema e Configuracao" (New-AZCheckedList)
-$maintenanceCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Manutencao e Reparacao" (New-AZCheckedList)
+$systemCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Sistema e Configuração" (New-AZCheckedList)
+$maintenanceCheckedListBox = Create-TitledControlPanel $systemMaintenanceTablePanel "Tarefas de Manutenção e Reparação" (New-AZCheckedList)
 
 # Aba Personalizacao
-$personalizationCheckedListBox = Create-TitledControlPanel $personalizationTabPage "Tarefas de Personalizacao" (New-AZCheckedList)
+$personalizationCheckedListBox = Create-TitledControlPanel $personalizationTabPage "Tarefas de Personalização" (New-AZCheckedList)
 
 # Aba Otimizacao e Bloatware
 $debloatTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $debloatTablePanel.Dock = "Fill"; $debloatTablePanel.ColumnCount = 2
@@ -188,8 +206,8 @@ $debloatTablePanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle
 $debloatTablePanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null
 
 $debloatTabPage.Controls.Add($debloatTablePanel)
-$debloatCheckedListBox = Create-TitledControlPanel $debloatTablePanel "Tarefas de Otimizacao" (New-AZCheckedList)
-$bloatwarePanel = Create-ListViewManagementPanel "Gerenciar apps nativos" "Verificar Status" "Aplicar Acoes"
+$debloatCheckedListBox = Create-TitledControlPanel $debloatTablePanel "Tarefas de Otimização" (New-AZCheckedList)
+$bloatwarePanel = Create-ListViewManagementPanel "Gerenciar apps nativos" "Verificar Status" "Aplicar Ações"
 $bloatwarePanel.Control.Name = 'bloatwareListView'
 $bloatwarePanel.Control.Add_ColumnClick({ Sort-ListView @args })
 $debloatTablePanel.Controls.Add($bloatwarePanel.Group, 1, 0)
@@ -212,7 +230,7 @@ $regCleanerGroup = New-Object System.Windows.Forms.GroupBox; $regCleanerGroup.Te
 $regCleanerListView = New-Object System.Windows.Forms.ListView; $regCleanerListView.Dock = "Fill"; $regCleanerListView.View = "Details"; $regCleanerListView.CheckBoxes = $true
 $regCleanerListView.Name = 'registryCleanerListView' 
 $regCleanerListView.Add_ColumnClick({ Sort-ListView @args }) 
-Add-ListViewColumns $regCleanerListView @("(#)", "Tipo", "Registro", "Localizacao")
+Add-ListViewColumns $regCleanerListView @("(#)", "Tipo", "Registro", "Localização")
 
 $regCleanerSummaryLabel = New-Object System.Windows.Forms.Label
 $regCleanerSummaryLabel.Dock = "Bottom"
@@ -253,15 +271,15 @@ $endpointSecurityTabPage.Controls.Add($endpointContainerPanel)
 
 # CRIA O LABEL DE AVISO
 $endpointInfoLabel = New-Object System.Windows.Forms.Label
-$endpointInfoLabel.Text = "Nota: A instalacao requer que a pagina de download do agente seja aberta no navegador. Siga as instrucoes que aparecerao na tela.
-Se nao souber qual versao instalar, pergunte ao System Team"
+$endpointInfoLabel.Text = "Nota: A instalação requer que a página de download do agente seja aberta no navegador. Siga as instruções que aparecerão na tela.
+Se não souber qual versão instalar, pergunte ao System Team"
 $endpointInfoLabel.Dock = "Top"
 $endpointInfoLabel.AutoSize = $true
 $endpointInfoLabel.Padding = New-Object System.Windows.Forms.Padding(5)
 $endpointInfoLabel.ForeColor = (Get-AZSemanticColor 'Info')
 $endpointContainerPanel.Controls.Add($endpointInfoLabel) # Adiciona o label na primeira linha
 
-$endpointSecurityCheckedListBox = Create-TitledControlPanel $endpointContainerPanel "Instalacao de Agente de Seguranca" (New-AZCheckedList)
+$endpointSecurityCheckedListBox = Create-TitledControlPanel $endpointContainerPanel "Instalação de Agente de Segurança" (New-AZCheckedList)
 
 # Aba Softwares
 $softwaresTablePanel = New-Object System.Windows.Forms.TableLayoutPanel; $softwaresTablePanel.Dock = "Fill"; $softwaresTablePanel.ColumnCount = 2
@@ -272,7 +290,7 @@ $softwaresTabPage.Controls.Add($softwaresTablePanel)
 $treeViewForApps = New-Object System.Windows.Forms.TreeView
 $treeViewForApps.CheckBoxes = $true
 
-$appsTreeView = Create-TitledControlPanel $softwaresTablePanel "Instalacao de Aplicativos e Atalhos" $treeViewForApps
+$appsTreeView = Create-TitledControlPanel $softwaresTablePanel "Instalação de Aplicativos e Atalhos" $treeViewForApps
 
 $appsTreeGroup = $appsTreeView.Parent
 $appsTreeButtonPanel = $appsTreeGroup.Controls | Where-Object { $_ -is [System.Windows.Forms.Panel] }
@@ -312,7 +330,7 @@ $chocoUpdatesGroup = New-Object System.Windows.Forms.GroupBox; $chocoUpdatesGrou
 $chocoUpdatesListView = New-Object System.Windows.Forms.ListView; $chocoUpdatesListView.Dock = "Fill"; $chocoUpdatesListView.View = "Details"; $chocoUpdatesListView.CheckBoxes = $true
 $chocoUpdatesListView.Name = 'chocoUpdatesListView' # Atribui um nome para o estado da ordenacao
 $chocoUpdatesListView.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o evento de ordenacao
-Add-ListViewColumns $chocoUpdatesListView @("(#)", "Nome", "Versao Atual", "Nova Versao")
+Add-ListViewColumns $chocoUpdatesListView @("(#)", "Nome", "Versão Atual", "Nova Versão")
 $chocoUpdatesButtonPanel = New-Object System.Windows.Forms.Panel; $chocoUpdatesButtonPanel.Height = 30; $chocoUpdatesButtonPanel.Dock = "Bottom"
 
 # Botao Scanner Choco
@@ -354,7 +372,7 @@ $regSearchBox.Dock = "Top" # Define que ela ficara no topo do GroupBox
 $regUpdatesListView = New-Object System.Windows.Forms.ListView; $regUpdatesListView.Dock = "Fill"; $regUpdatesListView.View = "Details"; $regUpdatesListView.CheckBoxes = $true;
 $regUpdatesListView.Name = 'registeredAppsListView' # Atribui um nome para o estado da ordenacao
 $regUpdatesListView.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o evento de ordenacao
-Add-ListViewColumns $regUpdatesListView @("Origem", "(#)", "Nome", "Versao", "Desenvolvedor")
+Add-ListViewColumns $regUpdatesListView @("Origem", "(#)", "Nome", "Versão", "Desenvolvedor")
 $regButtonPanel = New-Object System.Windows.Forms.Panel; $regButtonPanel.Height = 30; $regButtonPanel.Dock = "Bottom"
 
 # Botao Scanner Registro
@@ -395,12 +413,12 @@ $godModeSearchBox = New-Object System.Windows.Forms.TextBox; $godModeSearchBox.D
 $godModeListView = New-Object System.Windows.Forms.ListView; $godModeListView.Dock = "Fill"; $godModeListView.View = "Details"; $godModeListView.FullRowSelect = $true
 $godModeListView.Name = 'godModeListView' # Atribui um nome para o estado da ordenacao
 $godModeListView.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o evento de ordenacao
-Add-ListViewColumns $godModeListView @("Nome da Configuracao", "Comando")
+Add-ListViewColumns $godModeListView @("Nome da Configuração", "Comando")
 $godModeGroup.Controls.AddRange(@($godModeListView, $godModeSearchBox))
 $godModeTabPage.Controls.Add($godModeGroup)
 
 # --- Controles Principais (Log, Botoes, Progresso) ---
-$statusGroup = New-Object System.Windows.Forms.GroupBox; $statusGroup.Text = "Log de Execucao";
+$statusGroup = New-Object System.Windows.Forms.GroupBox; $statusGroup.Text = "Log de Execução";
 $statusBox = New-Object System.Windows.Forms.TextBox; $statusBox.Multiline = $true; $statusBox.Dock = "Fill"; $statusBox.ScrollBars = "Vertical"; $statusBox.Font = "Consolas, 10"; $statusBox.ReadOnly = $true; $statusGroup.Controls.Add($statusBox)
 # Barra de progresso geral (percentual + tarefa atual), abaixo do log
 if ('AZProgressBar' -as [type]) {
@@ -423,7 +441,7 @@ $copyLogButton = New-Object System.Windows.Forms.Button; $copyLogButton.Text = "
 $copyLogButton.AutoSize = $true; $copyLogButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $copyLogButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
 $copyLogButton.Add_Click({
     if (-not [string]::IsNullOrWhiteSpace($statusBox.Text)) {
-        try { [System.Windows.Forms.Clipboard]::SetText($statusBox.Text); Update-Status "INFO: Log copiado para a area de transferencia." } catch { Update-Status "ERRO ao copiar: $($_.Exception.Message)" }
+        try { [System.Windows.Forms.Clipboard]::SetText($statusBox.Text); Update-Status "INFO: Log copiado para a área de transferência." } catch { Update-Status "ERRO ao copiar: $($_.Exception.Message)" }
     } else { [System.Windows.Forms.MessageBox]::Show("O log esta vazio.", "Aviso", "OK", "Warning") }
 })
 

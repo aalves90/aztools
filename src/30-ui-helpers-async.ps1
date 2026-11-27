@@ -150,14 +150,14 @@ function Create-TreeViewAnalysisPanel {
     $simpleCleanButton = New-Object System.Windows.Forms.Button; $simpleCleanButton.Text = "Limpeza Segura"; $simpleCleanButton.Dock = "Fill"; $simpleCleanButton.Enabled = $false
     $simpleCleanButton.AutoSize = $true; $simpleCleanButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
     $toolTip = New-Object System.Windows.Forms.ToolTip
-    $toolTip.SetToolTip($simpleCleanButton, "Seleciona apenas itens seguros (cache, temp). Nao apaga nada ainda.")
+    $toolTip.SetToolTip($simpleCleanButton, "Seleciona apenas itens seguros (cache, temp). Não apaga nada ainda.")
 
     # 5. Botao Limpeza Total (Apenas Seleciona)
     $deepCleanButton = New-Object System.Windows.Forms.Button; $deepCleanButton.Text = "Limpeza Total"; $deepCleanButton.Dock = "Fill"; $deepCleanButton.Enabled = $false
     $deepCleanButton.AutoSize = $true; $deepCleanButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
     $deepCleanButton.BackColor = [System.Drawing.Color]::Salmon
     $deepCleanButton.ForeColor = [System.Drawing.Color]::White
-    $toolTip.SetToolTip($deepCleanButton, "Seleciona TODOS os itens da lista. Nao apaga nada ainda.")
+    $toolTip.SetToolTip($deepCleanButton, "Seleciona TODOS os itens da lista. Não apaga nada ainda.")
 
     # 6. NOVO BOTAO: LIMPAR AGORA (Executa)
     $cleanNowButton = New-Object System.Windows.Forms.Button; 
@@ -396,17 +396,66 @@ function Set-FormTitleBarColor {
         $fgColorRef = ($TitleBarTextColor.B -shl 16) + ($TitleBarTextColor.G -shl 8) + $TitleBarTextColor.R
         [DwmApi]::DwmSetWindowAttribute($Form.Handle, 36, [ref]$fgColorRef, 4) | Out-Null
     } catch {
-        Update-Status "AVISO: Nao foi possivel definir a cor da barra de titulo."
+        Update-Status "AVISO: Não foi possível definir a cor da barra de título."
     }
+}
+
+# --- Cache local (%LOCALAPPDATA%\AZTools\cache): a tela abre na hora com os ultimos dados e so atualiza quando precisa ---
+$script:cacheDir = Join-Path $env:LOCALAPPDATA "AZTools\cache"
+function Get-AZCache([string]$Name) {
+    try {
+        $f = Join-Path $script:cacheDir "$Name.json"
+        if (-not (Test-Path -LiteralPath $f)) { return $null }
+        $o = [System.IO.File]::ReadAllText($f) | ConvertFrom-Json
+        $t = [datetime]::Parse("$($o.Time)", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
+        return @{ Time = $t; Data = $o.Data; AgeMinutes = ((Get-Date) - $t).TotalMinutes }
+    } catch { return $null }
+}
+function Set-AZCache([string]$Name, $Data) {
+    try {
+        if (-not (Test-Path -LiteralPath $script:cacheDir)) { New-Item -Path $script:cacheDir -ItemType Directory -Force | Out-Null }
+        $json = [pscustomobject]@{ Time = (Get-Date).ToString('o'); Data = $Data } | ConvertTo-Json -Depth 6 -Compress
+        $f = Join-Path $script:cacheDir "$Name.json"; $tmp = "$f.tmp"
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $f -Force
+    } catch { }
+}
+function Clear-AZCache { try { if (Test-Path -LiteralPath $script:cacheDir) { Remove-Item -LiteralPath (Join-Path $script:cacheDir '*.json') -Force -ErrorAction SilentlyContinue } } catch { } }
+function Format-AZCacheTime($t) { return ([datetime]$t).ToString('dd/MM HH:mm') }
+
+$script:consoleMirror = [bool]$env:AZTOOLS_DEBUG
+$script:jobMsgQueue = New-Object System.Collections.Generic.Queue[string]
+$script:jobComplete = $false; $script:jobReboot = $false
+
+function Add-AZLogBatch([string[]]$Messages) {
+    # Grava varias linhas de uma vez (um AppendText e um ScrollToCaret) - evita travar a janela com rajadas de log
+    if (-not $Messages -or $Messages.Count -eq 0) { return }
+    $ts = Get-Date -Format 'HH:mm:ss'
+    $sbLog = New-Object System.Text.StringBuilder
+    foreach ($m in $Messages) {
+        if ([string]::IsNullOrWhiteSpace($m)) { continue }
+        $line = "[$ts] $m"
+        [void]$sbLog.Append($line).Append("`r`n")
+        if ($script:logWriter) { try { $script:logWriter.WriteLine($line) } catch { } }
+    }
+    try {
+        if ($form -and $form.IsHandleCreated -and -not $form.IsDisposed -and $sbLog.Length -gt 0) {
+            if ($statusBox.TextLength -gt 60000) {
+                $statusBox.Select(0, $statusBox.GetFirstCharIndexFromLine($statusBox.GetLineFromCharIndex(30000) + 1))
+                $statusBox.SelectedText = ""
+            }
+            $statusBox.AppendText($sbLog.ToString()); $statusBox.ScrollToCaret()
+        }
+    } catch { }
 }
 
 function Update-Status($message) {
     if ([string]::IsNullOrWhiteSpace($message)) { return }
     $logLine = "[$(Get-Date -Format 'HH:mm:ss')] $message"
     
-    # --- ADIcaO: Espelha no Console para Debug ---
-    Write-Host $logLine -ForegroundColor Cyan
-    # ---------------------------------------------
+    # O espelho no console so liga com AZTOOLS_DEBUG=1: Write-Host em console oculto/pausado (selecao do mouse)
+    # BLOQUEIA a thread da janela e o Windows mostra "nao esta respondendo".
+    if ($script:consoleMirror) { Write-Host $logLine -ForegroundColor Cyan }
 
     try {
         if ($form -and $form.IsHandleCreated -and -not $form.IsDisposed) {
@@ -425,6 +474,101 @@ function Update-Status($message) {
     } catch { }   # janela fechando: nao deve derrubar a tarefa
     if ($script:logWriter) { try { $script:logWriter.WriteLine($logLine) } catch { } }
     if ($script:pumpUi) { try { [System.Windows.Forms.Application]::DoEvents() } catch { } }   # repinta a janela/barra durante tarefas longas
+}
+
+# --- Versao do AZTools: confere se ha versao nova publicada (a cada abertura) e atualiza ---
+$script:selfHash = ""; $script:updateAvailable = $false; $script:updateRemoteHash = ""
+function Get-AZSelfPath { if ($PSCommandPath) { return $PSCommandPath } return $MyInvocation.MyCommand.Definition }
+
+function Start-AZUpdateCheck {
+    try {
+        $p = Get-AZSelfPath
+        if ($p -and (Test-Path -LiteralPath $p)) { $script:selfHash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() }
+    } catch { }
+    Start-AZAsync -ArgumentList @($script:config.UpdateBaseUrl) -Work {
+        param($base)
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+        $r = [System.Net.HttpWebRequest]::Create("$base/AZTools-main.ps1.sha256?v=$(Get-Random)")
+        $r.Timeout = 8000; $r.ReadWriteTimeout = 8000; $r.UserAgent = "AZTools-UpdateCheck"
+        $resp = $r.GetResponse()
+        try { $txt = (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd() } finally { $resp.Close() }
+        $h = ($txt.TrimStart([char]0xFEFF) -split '\s+')[0].Trim().ToLower()
+        if ($h -notmatch '^[0-9a-f]{64}$') { throw "arquivo de hash publicado inválido" }
+        return $h
+    } -OnDone {
+        param($r)
+        $remote = if ($r -and $r.Count -gt 0) { "$($r[0])" } else { "" }
+        if (-not $remote) { return }
+        $script:updateRemoteHash = $remote
+        $short = if ($script:selfHash) { $script:selfHash.Substring(0, 8) } else { "?" }
+        if ($script:selfHash -and $remote -ne $script:selfHash) {
+            $script:updateAvailable = $true
+            Update-Status "NOVA VERSÃO do AZTools disponível (em uso: $short, publicada: $($remote.Substring(0, 8))). Clique em 'Atualizar' na barra de título."
+            if ($updateButton) { $updateButton.Visible = $true }
+        } else {
+            $script:updateAvailable = $false
+            Update-Status "AZTools atualizado (versão $short)."
+            if ($updateButton) { $updateButton.Visible = $false }
+        }
+    } -OnError { param($m) Update-Status "AVISO: não foi possível verificar se há versão nova ($m)." }
+}
+
+function Invoke-AZSelfUpdate {
+    $mode = "$env:AZTOOLS_LAUNCHER"
+    if ($mode -eq 'exe' -or $mode -eq 'ps1') {
+        # Aberto pelo launcher: ele baixa/valida a versao nova a cada abertura; basta reiniciar
+        if (-not (Confirm-Action "Há uma versão nova do AZTools.`n`nO AZTools será fechado e aberto de novo (o launcher baixa e valida a versão nova na abertura).`nSalve o que estiver fazendo. Continuar?" "Atualizar AZTools")) { return }
+        try {
+            if ($mode -eq 'exe' -and $env:AZTOOLS_EXE -and (Test-Path -LiteralPath $env:AZTOOLS_EXE)) {
+                Start-Process -FilePath $env:AZTOOLS_EXE
+            } else {
+                [System.Windows.Forms.MessageBox]::Show($form, "Feche o AZTools e abra de novo pelo launcher para receber a versão nova.", "Atualizar AZTools", "OK", "Information") | Out-Null
+                return
+            }
+        } catch { Update-Status "ERRO ao reabrir: $($_.Exception.Message)"; return }
+        $form.Close(); return
+    }
+    # Aberto direto de um arquivo (ex.: pasta WinTools): baixa, confere o hash e troca o arquivo (com backup)
+    $self = Get-AZSelfPath
+    if (-not $self -or -not (Test-Path -LiteralPath $self)) { [System.Windows.Forms.MessageBox]::Show($form, "Não consegui localizar o arquivo do AZTools em uso.", "Atualizar AZTools", "OK", "Warning") | Out-Null; return }
+    if (-not (Confirm-Action "Há uma versão nova do AZTools.`n`nSera baixada (com conferência SHA256), o arquivo atual vai para um backup na pasta 'Old' e o AZTools será reaberto.`n`nArquivo: $self`nContinuar?" "Atualizar AZTools")) { return }
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    Start-AZAsync -ArgumentList @($script:config.UpdateBaseUrl, $script:updateRemoteHash) -Work {
+        param($base, $expected)
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+        $r = [System.Net.HttpWebRequest]::Create("$base/AZTools-main.ps1?v=$(Get-Random)"); $r.Timeout = 60000; $r.ReadWriteTimeout = 60000; $r.UserAgent = "AZTools-Update"
+        $resp = $r.GetResponse()
+        try { $ms = New-Object System.IO.MemoryStream; $resp.GetResponseStream().CopyTo($ms) } finally { $resp.Close() }
+        $bytes = $ms.ToArray()
+        $actual = ([BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLower()
+        if ($actual -ne $expected) { throw "o hash do arquivo baixado não confere (esperado $($expected.Substring(0,12)), obtido $($actual.Substring(0,12)))." }
+        $tmp = Join-Path $env:TEMP ("AZTools-main-" + [guid]::NewGuid().ToString("N") + ".ps1")
+        [System.IO.File]::WriteAllBytes($tmp, $bytes)
+        return $tmp
+    } -OnDone {
+        param($r)
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        $tmp = "$($r[0])"; $self = Get-AZSelfPath
+        try {
+            $dir = Split-Path -Parent $self; $oldDir = Join-Path $dir "Old"
+            New-Item -Path $oldDir -ItemType Directory -Force | Out-Null
+            Copy-Item -LiteralPath $self -Destination (Join-Path $oldDir ("{0} ({1} - antes da atualização).ps1" -f [System.IO.Path]::GetFileNameWithoutExtension($self), (Get-Date -Format 'yyyyMMdd-HHmm'))) -Force
+            Copy-Item -LiteralPath $tmp -Destination $self -Force
+            $shaFile = "$self.sha256"; if (Test-Path -LiteralPath $shaFile) { [System.IO.File]::WriteAllText($shaFile, "$($script:updateRemoteHash)`n", (New-Object System.Text.UTF8Encoding($false))) }
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            Update-Status "AZTools atualizado em $self. Reabrindo..."
+            Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$self`""
+            $form.Close()
+        } catch {
+            Update-Status "ERRO ao aplicar a atualização: $($_.Exception.Message)"
+            [System.Windows.Forms.MessageBox]::Show($form, "Não foi possível aplicar a atualização: $($_.Exception.Message)", "Atualizar AZTools", "OK", "Error") | Out-Null
+        }
+    } -OnError {
+        param($m)
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        Update-Status "ERRO ao baixar a atualização: $m"
+        [System.Windows.Forms.MessageBox]::Show($form, "Não foi possível baixar a atualização: $m", "Atualizar AZTools", "OK", "Error") | Out-Null
+    }
 }
 
 # --- Execucao assincrona (runspace separado): trabalho pesado fora da thread da interface ---
@@ -528,7 +672,7 @@ function Run-Task($description, $action) {
             & $action | ForEach-Object { if ($_ -is [string] -and $_.StartsWith('LOG:')) { $_ } else { $result = $_ } }
             if ($result -is [string] -and $result -eq "CANCELADO") {
                 $script:taskResults[$description] = "CANCELADO"
-                Update-Status "AVISO: A tarefa '$description' foi cancelada pelo usuario."
+                Update-Status "AVISO: A tarefa '$description' foi cancelada pelo usuário."
             }
             elseif ($result -is [string]) {
                 $script:taskResults[$description] = $result.ToUpper()
@@ -550,7 +694,7 @@ function Run-Task($description, $action) {
     } finally { if ($uiBusy) { Exit-AZUiBusy } }
 }
 
-function Confirm-Action($message, $title = "Confirmacao") {
+function Confirm-Action($message, $title = "Confirmação") {
     $result = [System.Windows.Forms.MessageBox]::Show($message, $title, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
     return $result -eq [System.Windows.Forms.DialogResult]::Yes
 }
@@ -570,13 +714,13 @@ function Stop-Process-AndWait {
         }
         Start-Sleep -Seconds 1
     }
-    Update-Status "AVISO: '$processName' nao finalizou a tempo. Forcando o encerramento..."
+    Update-Status "AVISO: '$processName' não finalizou a tempo. Forçando o encerramento..."
     Get-Process -Name $processName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
     if (Get-Process -Name $processName -ErrorAction SilentlyContinue) {
-        Update-Status "ERRO CRITICO: Nao foi possivel finalizar '$processName' mesmo forcando."
+        Update-Status "ERRO CRÍTICO: Não foi possível finalizar '$processName' mesmo forçando."
     } else {
-        Update-Status "... Processo(s) '$processName' forcado(s) a fechar com sucesso."
+        Update-Status "... Processo(s) '$processName' forçado(s) a fechar com sucesso."
     }
 }
 

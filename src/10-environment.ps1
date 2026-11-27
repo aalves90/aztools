@@ -20,11 +20,11 @@ Add-Type -TypeDefinition $csharpDwmApi -ErrorAction SilentlyContinue
 
 # --- Bloco de Verificacao de Compatibilidade ---
 if ($PSVersionTable.PSVersion.Major -lt 5) {
-    [System.Windows.Forms.MessageBox]::Show("ERRO: Este script requer PowerShell 5.1 ou superior.`nSua versao atual e: $($PSVersionTable.PSVersion.Major).", "Versao Incompativel", "OK", "Error")
+    [System.Windows.Forms.MessageBox]::Show("ERRO: Este script requer PowerShell 5.1 ou superior.`nSua versão atual é: $($PSVersionTable.PSVersion.Major).", "Versão Incompatível", "OK", "Error")
     exit
 }
 if ([System.Environment]::OSVersion.Version.Major -lt 10) {
-    [System.Windows.Forms.MessageBox]::Show("ERRO: Este script e compativel apenas com Windows 10 e Windows 11.`nSistema operacional nao suportado.", "OS Incompativel", "OK", "Error")
+    [System.Windows.Forms.MessageBox]::Show("ERRO: Este script é compatível apenas com Windows 10 e Windows 11.`nSistema operacional não suportado.", "OS Incompatível", "OK", "Error")
     exit
 }
 
@@ -242,7 +242,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]"Administrat
     $scriptPath = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Definition }
     
     if (-not $scriptPath) {
-        [System.Windows.Forms.MessageBox]::Show("Salve o script antes de executar para permitir a elevacao automatica.", "Erro", "OK", "Error")
+        [System.Windows.Forms.MessageBox]::Show("Salve o script antes de executar para permitir a elevação automática.", "Erro", "OK", "Error")
         exit
     }
 

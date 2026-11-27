@@ -83,6 +83,7 @@ try {
 
     if (-not (Test-Path $scriptPath)) { throw "ERRO CRITICO: O script baixado nao foi encontrado. A execucao foi cancelada." }
 
+    $env:AZTOOLS_LAUNCHER = "ps1"   # o app sabe que foi aberto pelo launcher (a versao nova vem na proxima abertura)
     $powershellArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
     if ($isAdmin) {
         # Ja elevado: executa e aguarda, para podermos limpar a pasta depois

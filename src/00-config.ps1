@@ -126,7 +126,7 @@ $script:config = @{
         ) 
     }
     # Cookies e Historico agora limpam apenas arquivos seguros, removendo Web Data que quebra perfis
-    "Cookies e Historico" = @{ 
+    "Cookies e Histórico" = @{ 
         Type = "File"; 
         Path = @(
             "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Network\Cookies*", 
@@ -140,12 +140,12 @@ $script:config = @{
             "Code Cache (JS Compilado)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Code Cache") }
             "Service Worker (Apps/Sites)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Service Worker\CacheStorage", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\Service Worker\ScriptCache") }
             "GPU & Shader Cache" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\GPUCache", "$env:LOCALAPPDATA\Google\Chrome\User Data\ShaderCache") }
-            "Cookies e Historico" = @{ Type = "File"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Network\Cookies", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\History") }
+            "Cookies e Histórico" = @{ Type = "File"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Network\Cookies", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\History") }
         }
         "Opera Stable" = @{ 
             Processes = @("opera", "opera_crashreporter");
             # Opera as vezes usa 'Opera Stable' ou apenas 'Opera' dependendo da versao
-            "Cache de Navegacao" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Opera Software\Opera Stable\Cache", "$env:LOCALAPPDATA\Opera Software\Opera Stable\Default\Cache", "$env:LOCALAPPDATA\Opera Software\Opera Stable\*\Cache", "$env:LOCALAPPDATA\Opera Software\Opera Stable\*\Code Cache") }
+            "Cache de Navegação" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Opera Software\Opera Stable\Cache", "$env:LOCALAPPDATA\Opera Software\Opera Stable\Default\Cache", "$env:LOCALAPPDATA\Opera Software\Opera Stable\*\Cache", "$env:LOCALAPPDATA\Opera Software\Opera Stable\*\Code Cache") }
             "Service Worker" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Opera Software\Opera Stable\Default\Service Worker\CacheStorage", "$env:LOCALAPPDATA\Opera Software\Opera Stable\Service Worker\CacheStorage") }
             "GPU Cache" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Opera Software\Opera Stable\GPUCache", "$env:LOCALAPPDATA\Opera Software\Opera Stable\Default\GPUCache") }
         }
@@ -153,20 +153,20 @@ $script:config = @{
             Processes = @("iexplore");
             "Arquivos Temp. Internet" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Windows\INetCache\IE", "$env:LOCALAPPDATA\Microsoft\Windows\INetCache\Low\IE") }
             "Cookies" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Windows\INetCookies", "$env:APPDATA\Microsoft\Windows\Cookies") }
-            "Historico" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Windows\History") }
+            "Histórico" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Windows\History") }
         }
         "Mozilla Firefox" = @{
             Processes = @("firefox");
-            "Cache de Navegacao" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Mozilla\Firefox\Profiles\*\cache2", "$env:LOCALAPPDATA\Mozilla\Firefox\Profiles\*\startupCache") }
+            "Cache de Navegação" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Mozilla\Firefox\Profiles\*\cache2", "$env:LOCALAPPDATA\Mozilla\Firefox\Profiles\*\startupCache") }
             "Crash Reports" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Mozilla\Firefox\Crash Reports") }
         }
         "Brave Browser" = @{
             Processes = @("brave");
-            "Cache de Navegacao" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\Default\Cache") }
+            "Cache de Navegação" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\Default\Cache") }
         }
         "Vivaldi" = @{
             Processes = @("vivaldi");
-            "Cache de Navegacao" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Vivaldi\User Data\Default\Cache") }
+            "Cache de Navegação" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Vivaldi\User Data\Default\Cache") }
         }
 
         # ==========================================================
@@ -175,9 +175,9 @@ $script:config = @{
         "Microsoft Teams (Novo)" = @{
             Processes = @("ms-teams", "msteams");
             "Cache Geral" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams") }
-            "Logs de Diagnostico" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\Logs") }
+            "Logs de Diagnóstico" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\Logs") }
         }
-        "Microsoft Teams (Classico)" = @{
+        "Microsoft Teams (Clássico)" = @{
             Processes = @("Teams");
             "Cache Geral" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Microsoft\Teams\Cache", "$env:APPDATA\Microsoft\Teams\Code Cache", "$env:APPDATA\Microsoft\Teams\GPUCache", "$env:APPDATA\Microsoft\Teams\blob_storage", "$env:APPDATA\Microsoft\Teams\databases", "$env:APPDATA\Microsoft\Teams\IndexedDB", "$env:APPDATA\Microsoft\Teams\Local Storage", "$env:APPDATA\Microsoft\Teams\tmp") }
             "Logs Antigos" = @{ Type = "File"; Path = @("$env:APPDATA\Microsoft\Teams\logs.txt") }
@@ -192,7 +192,7 @@ $script:config = @{
         }
         "WhatsApp" = @{
             Processes = @("WhatsApp");
-            "Cache de Midia/Dados" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\WhatsApp\Cache", "$env:APPDATA\WhatsApp\Code Cache", "$env:APPDATA\WhatsApp\GPUCache") }
+            "Cache de Mídia/Dados" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\WhatsApp\Cache", "$env:APPDATA\WhatsApp\Code Cache", "$env:APPDATA\WhatsApp\GPUCache") }
             "Service Worker" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\WhatsApp\Service Worker\CacheStorage") }
         }
         "Telegram" = @{
@@ -201,7 +201,7 @@ $script:config = @{
         }
         "Zoom" = @{
             Processes = @("Zoom");
-            "Logs de Reuniao" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Zoom\logs") }
+            "Logs de Reunião" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Zoom\logs") }
             "Cache de Dados" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Zoom\data") }
         }
         "Skype" = @{
@@ -219,28 +219,28 @@ $script:config = @{
         "Microsoft Office 365" = @{
             Processes = @("winword", "excel", "powerpnt", "outlook");
             "Office File Cache (FSD)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Office\16.0\OfficeFileCache") }
-            "Cache de Solucoes (Add-ins)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Office\SolutionPackages") }
+            "Cache de Soluções (Add-ins)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Office\SolutionPackages") }
             "Logs de Telemetria" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Office\16.0\Telemetry") }
-            "Arquivos Temporarios do Word" = @{ Type = "File"; Path = @("$env:APPDATA\Microsoft\Word\*.tmp", "$env:APPDATA\Microsoft\Word\~*.*") }
+            "Arquivos Temporários do Word" = @{ Type = "File"; Path = @("$env:APPDATA\Microsoft\Word\*.tmp", "$env:APPDATA\Microsoft\Word\~*.*") }
         }
         "Adobe Acrobat Reader" = @{
             Processes = @("AcroRd32", "Acrobat");
-            "Cache de Visualizacao (ACR)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Adobe\Acrobat\*\Cache") }
-            "Arquivos de Instalacao (Setup)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Adobe\Setup") }
+            "Cache de Visualização (ACR)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Adobe\Acrobat\*\Cache") }
+            "Arquivos de Instalação (Setup)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Adobe\Setup") }
         }
         "Adobe Creative Cloud" = @{
             Processes = @("Adobe Desktop Service", "CCXProcess");
             "Media Cache (Common)" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Adobe\Common\Media Cache Files", "$env:APPDATA\Adobe\Common\Media Cache") }
-            "Logs de Instalacao" = @{ Type = "File"; Path = @("$env:ProgramFiles(x86)\Common Files\Adobe\Installers\*.log.gz") }
+            "Logs de Instalação" = @{ Type = "File"; Path = @("$env:ProgramFiles(x86)\Common Files\Adobe\Installers\*.log.gz") }
         }
         "LibreOffice" = @{
             Processes = @("soffice", "swriter", "scalc");
-            "Cache de Usuario" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\LibreOffice\4\user\cache") }
-            "Backups Temporarios" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\LibreOffice\4\user\backup") }
+            "Cache de Usuário" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\LibreOffice\4\user\cache") }
+            "Backups Temporários" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\LibreOffice\4\user\backup") }
         }
         "Notepad++" = @{
             Processes = @("notepad++");
-            "Backups Nao Salvos" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Notepad++\backup") }
+            "Backups Não Salvos" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Notepad++\backup") }
         }
 
         # ==========================================================
@@ -254,29 +254,29 @@ $script:config = @{
         }
         "AnyDesk" = @{
             Processes = @("AnyDesk");
-            "Logs de Conexao" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\AnyDesk\ad_logs", "$env:PROGRAMDATA\AnyDesk\ad_logs") }
+            "Logs de Conexão" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\AnyDesk\ad_logs", "$env:PROGRAMDATA\AnyDesk\ad_logs") }
             "Trace Files" = @{ Type = "File"; Path = @("$env:APPDATA\AnyDesk\*.trace") }
         }
         "TeamViewer" = @{
             Processes = @("TeamViewer");
-            "Logs de Sessao" = @{ Type = "File"; Path = @("$env:APPDATA\TeamViewer\Connections*.txt") }
+            "Logs de Sessão" = @{ Type = "File"; Path = @("$env:APPDATA\TeamViewer\Connections*.txt") }
         }
         "Visual Studio Code" = @{
             Processes = @("Code");
-            "Cache de Codigo" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Code\Cache", "$env:APPDATA\Code\CachedData", "$env:APPDATA\Code\GPUCache", "$env:APPDATA\Code\Service Worker\CacheStorage") }
+            "Cache de Código" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\Code\Cache", "$env:APPDATA\Code\CachedData", "$env:APPDATA\Code\GPUCache", "$env:APPDATA\Code\Service Worker\CacheStorage") }
         }
         "Visual Studio (IDE)" = @{
             Processes = @("devenv");
             "Component Cache" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\VisualStudio\*\ComponentModelCache") }
-            "Arquivos Temporarios" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\VisualStudio\*\*.tmp") }
+            "Arquivos Temporários" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\VisualStudio\*\*.tmp") }
         }
         "WinRAR" = @{
             Processes = @("WinRAR");
-            "Arquivos Temporarios (Drag-Drop)" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\WinRAR\Temp") }
+            "Arquivos Temporários (Drag-Drop)" = @{ Type = "FolderContent"; Path = @("$env:APPDATA\WinRAR\Temp") }
         }
         "7-Zip" = @{
             Processes = @("7zFM");
-            "Pastas Temporarias Esquecidas" = @{ Type = "FolderContent"; Path = @("$env:TEMP\7z*") }
+            "Pastas Temporárias Esquecidas" = @{ Type = "FolderContent"; Path = @("$env:TEMP\7z*") }
         }
 
         # ==========================================================
@@ -284,7 +284,7 @@ $script:config = @{
         # ==========================================================
         "Spotify" = @{
             Processes = @("Spotify");
-            "Cache de Midia (Storage)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Spotify\Data", "$env:LOCALAPPDATA\Spotify\Storage") }
+            "Cache de Mídia (Storage)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Spotify\Data", "$env:LOCALAPPDATA\Spotify\Storage") }
             "Browser Cache" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Spotify\Browser\Cache") }
         }
         "VLC Media Player" = @{
@@ -314,7 +314,7 @@ $script:config = @{
         }
         "Symantec / Norton" = @{
             Processes = @();
-            "Logs e Historico" = @{ Type = "FolderContent"; Path = @("$env:ProgramData\Norton\{0C55C096-0F1D-4F28-AAA2-85EF591126E7}\SRTSP\Logs") } # GUID pode variar
+            "Logs e Histórico" = @{ Type = "FolderContent"; Path = @("$env:ProgramData\Norton\{0C55C096-0F1D-4F28-AAA2-85EF591126E7}\SRTSP\Logs") } # GUID pode variar
         }
         "Java (Sun)" = @{
             Processes = @("java", "javaw");
@@ -328,13 +328,13 @@ $script:config = @{
         "Microsoft.WindowsStore"                  = @{ FriendlyName = "Microsoft Store (Loja)";                WingetId = "9WZDNCRFJBMP" }
         "Microsoft.WindowsFeedbackHub"            = @{ FriendlyName = "Hub de Feedback";                       WingetId = "9NBLGGH4R32N" }
         "Microsoft.GetHelp"                       = @{ FriendlyName = "Obter Ajuda";                           WingetId = "9PKB9M2G2GC6" }
-        "Microsoft.Getstarted"                    = @{ FriendlyName = "Introducao (Dicas)";                    WingetId = "9NBLGGH4V3X3" }
-        "Microsoft.MicrosoftSolitaireCollection"    = @{ FriendlyName = "Paciencia (Colecao de Jogos)";        WingetId = "9WZDNCRFHWD2" }
+        "Microsoft.Getstarted"                    = @{ FriendlyName = "Introdução (Dicas)";                    WingetId = "9NBLGGH4V3X3" }
+        "Microsoft.MicrosoftSolitaireCollection"    = @{ FriendlyName = "Paciência (Coleção de Jogos)";        WingetId = "9WZDNCRFHWD2" }
         "Microsoft.People"                        = @{ FriendlyName = "Pessoas (Contatos)";                    WingetId = "9NBLGGH10PG8" }
         "Microsoft.Wallet"                        = @{ FriendlyName = "Carteira";                              WingetId = "9NBLGGH62K36" }
         "Microsoft.WindowsAlarms"                 = @{ FriendlyName = "Alarmes e Relogio";                     WingetId = "9WZDNCRFBLM0" }
         "Microsoft.WindowsCamera"                 = @{ FriendlyName = "Camera";                                WingetId = "9WZDNCRFJBBG" }
-        "microsoft.windowscommunicationsapps"     = @{ FriendlyName = "Email e Calendario";                    WingetId = "9WZDNCRFHVQM" }
+        "microsoft.windowscommunicationsapps"     = @{ FriendlyName = "Email e Calendário";                    WingetId = "9WZDNCRFHVQM" }
         "Microsoft.WindowsMaps"                   = @{ FriendlyName = "Mapas";                                 WingetId = "9WZDNCRDTBVB" }
         "Microsoft.WindowsSoundRecorder"          = @{ FriendlyName = "Gravador de Voz";                       WingetId = "9WZDNCRFHWKN" }
         "Microsoft.Xbox.TCUI"                     = @{ FriendlyName = "Interface de Jogo Xbox";                WingetId = "9NTN0S632258" } 
@@ -343,11 +343,11 @@ $script:config = @{
         "Microsoft.XboxGamingOverlay"             = @{ FriendlyName = "Overlay de Jogo Xbox";                  WingetId = "9N0P1P2327D5" }
         "Microsoft.XboxSpeechToTextOverlay"       = @{ FriendlyName = "Legendas de Jogo Xbox";                 WingetId = "9N138V43T07Z" }
         "Microsoft.YourPhone"                     = @{ FriendlyName = "Vincular ao Celular";                   WingetId = "9NMPJ99VBFV3" }
-        "Microsoft.ZuneMusic"                     = @{ FriendlyName = "Groove Musica";                         WingetId = "9WZDNCRFJ3PT" }
+        "Microsoft.ZuneMusic"                     = @{ FriendlyName = "Groove Música";                         WingetId = "9WZDNCRFJ3PT" }
         "Microsoft.ZuneVideo"                     = @{ FriendlyName = "Filmes e TV";                           WingetId = "9WZDNCRFJ3P2" }
         "Microsoft.MixedReality.Portal"           = @{ FriendlyName = "Portal de Realidade Mista";             WingetId = "9NG1H8B3ZC7M" }
         "Microsoft.BingWeather"                   = @{ FriendlyName = "Clima";                                 WingetId = "9WZDNCRFJ3Q2" }
-        "Microsoft.BingNews"                      = @{ FriendlyName = "Noticias";                              WingetId = "9WZDNCRFHVFW" }
+        "Microsoft.BingNews"                      = @{ FriendlyName = "Notícias";                              WingetId = "9WZDNCRFHVFW" }
     }
 	# URLs para o instalador automatico do Winget (se necessario)
     VCLibsUrl           = "https://aka.ms/Microsoft.VCLibs.x64.14.00.Desktop.appx"

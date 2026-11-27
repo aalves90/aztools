@@ -64,8 +64,8 @@ function Search-ChocoPackages {
     # Busca pacotes no repositorio do Chocolatey (usada no dialogo "Adicionar Software")
     param([string]$Term)
     $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
-    if (-not (Test-Path $chocoExe)) { throw "Chocolatey nao esta instalado." }
-    if ($Term -notmatch '^[\w\.\- ]{2,60}$') { throw "Termo de busca invalido." }
+    if (-not (Test-Path $chocoExe)) { throw "Chocolatey não está instalado." }
+    if ($Term -notmatch '^[\w\.\- ]{2,60}$') { throw "Termo de busca inválido." }
     $r = Invoke-NativeCapture -FilePath $chocoExe -Arguments @('search', $Term, '-r', '--limit-output', '--page-size', '25') -TimeoutSec 60
     foreach ($line in $r.Lines) {
         $p = "$line".Split('|')
@@ -74,14 +74,14 @@ function Search-ChocoPackages {
 }
 
 function Report-ChocoUpdates {
-    Update-Status "--> Consultando novas versoes no Chocolatey (pode levar alguns segundos)..."
-    if (-not (Test-Path "$env:ProgramData\chocolatey\bin\choco.exe")) { throw "Chocolatey nao esta instalado." }
+    Update-Status "--> Consultando novas versões no Chocolatey (pode levar alguns segundos)..."
+    if (-not (Test-Path "$env:ProgramData\chocolatey\bin\choco.exe")) { throw "Chocolatey não está instalado." }
     $outdated = @(Get-ChocoOutdatedList)
     if ($outdated.Count -eq 0) {
-        Update-Status "--> Todos os aplicativos gerenciados pelo Chocolatey estao atualizados."
+        Update-Status "--> Todos os aplicativos gerenciados pelo Chocolatey estão atualizados."
         return
     }
-    Update-Status "--> $($outdated.Count) aplicativo(s) com nova versao disponivel:"
+    Update-Status "--> $($outdated.Count) aplicativo(s) com nova versão disponível:"
     foreach ($o in $outdated) { Update-Status "    - $($o.Name): $($o.Current) -> $($o.Available)" }
 }
 
@@ -92,8 +92,8 @@ function Update-AllChocoApps {
     & $chocoExe upgrade all -y -r --ignore-pinned | ForEach-Object { if ($_) { Update-Status "    $_" } }
     # 0 = ok; 1641/3010 = ok com reinicializacao pendente
     if ($LASTEXITCODE -in @(1641, 3010)) { $script:rebootRequired = $true }
-    elseif ($LASTEXITCODE -ne 0) { throw "choco upgrade all terminou com codigo $LASTEXITCODE." }
-    Update-Status "--> Atualizacao de todos os aplicativos concluida."
+    elseif ($LASTEXITCODE -ne 0) { throw "choco upgrade all terminou com código $LASTEXITCODE." }
+    Update-Status "--> Atualização de todos os aplicativos concluída."
 }
 
 function Set-ChocoScanResult($installedMap, $outdated) {
@@ -120,12 +120,12 @@ function Set-ChocoScanResult($installedMap, $outdated) {
     } finally { $chocoUpdatesListView.EndUpdate() }
     $chocoUpdatesListView.AutoResizeColumns(1)
     if ($outdated.Count -gt 0) {
-        $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - $($outdated.Count) com nova versao"
-        Update-Status "--> $($outdated.Count) aplicativo(s) com nova versao disponivel (marcados para atualizar)."
+        $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - $($outdated.Count) com nova versão"
+        Update-Status "--> $($outdated.Count) aplicativo(s) com nova versão disponível (marcados para atualizar)."
         $updateAllChocoButton.Enabled = $true
     } else {
         $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - tudo atualizado"
-        Update-Status "--> Todos os aplicativos gerenciados pelo Chocolatey estao atualizados."
+        Update-Status "--> Todos os aplicativos gerenciados pelo Chocolatey estão atualizados."
     }
 }
 
@@ -134,19 +134,19 @@ function Scan-OutdatedChocoApps {
     $scanChocoButton.Enabled = $false
     $updateChocoButton.Enabled = $false
     $updateAllChocoButton.Enabled = $false
-    Show-LoadingOverlay -Message "Verificando Atualizacoes Chocolatey..."
+    Show-LoadingOverlay -Message "Verificando Atualizações Chocolatey..."
     try {
         $chocoUpdatesListView.Items.Clear()
         Run-Task "Verificar Desatualizados (Choco)" {
             if (-not (Test-Path "$env:ProgramData\chocolatey\bin\choco.exe")) {
-                $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - Chocolatey nao instalado"
-                Update-Status "AVISO: Chocolatey nao esta instalado. Instale-o na aba 'Sistema e Manutencao'."
+                $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - Chocolatey não instalado"
+                Update-Status "AVISO: Chocolatey não está instalado. Instale-o na aba 'Sistema e Manutenção'."
                 return
             }
             Set-ChocoScanResult (Get-ChocoInstalledMap) @(Get-ChocoOutdatedList)
         }
     }
-    catch { Update-Status "ERRO ao verificar atualizacoes do Chocolatey: $($_.Exception.Message)" }
+    catch { Update-Status "ERRO ao verificar atualizações do Chocolatey: $($_.Exception.Message)" }
     finally {
         Hide-LoadingOverlay
         $scanChocoButton.Enabled = $true
@@ -192,10 +192,11 @@ function Scan-OutdatedChocoAppsAsync {
         $scanChocoButton.Enabled = $true
         $res = if ($r -and $r.Count -gt 0) { $r[0] } else { $null }
         if (-not $res -or $res.Missing) {
-            $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - Chocolatey nao instalado"
-            Update-Status "AVISO: Chocolatey nao esta instalado. Instale-o na aba 'Sistema e Manutencao'."
+            $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - Chocolatey não instalado"
+            Update-Status "AVISO: Chocolatey não está instalado. Instale-o na aba 'Sistema e Manutenção'."
         } else {
             Set-ChocoScanResult $res.Installed $res.Outdated
+            Set-AZCache 'choco' @{ Installed = $res.Installed; Outdated = @(@($res.Outdated) | ForEach-Object { @{ Name = "$($_.Name)"; Current = "$($_.Current)"; Available = "$($_.Available)" } }) }
         }
         $updateChocoButton.Enabled = ($chocoUpdatesListView.CheckedItems.Count -gt 0)
         if ($script:chocoDoneCb) { & $script:chocoDoneCb }
@@ -214,34 +215,34 @@ function Show-SystemSummary {
     $cs   = Get-CimInstance Win32_ComputerSystem
     $bios = Get-CimInstance Win32_BIOS
     $up   = (Get-Date) - $os.LastBootUpTime
-    Update-Status "--> Maquina: $($env:COMPUTERNAME) | Fabricante/Modelo: $($cs.Manufacturer) $($cs.Model) | Serial: $($bios.SerialNumber)"
-    Update-Status "--> Windows: $($os.Caption) (build $($os.BuildNumber)) | Usuario: $($env:USERNAME)"
+    Update-Status "--> Máquina: $($env:COMPUTERNAME) | Fabricante/Modelo: $($cs.Manufacturer) $($cs.Model) | Serial: $($bios.SerialNumber)"
+    Update-Status "--> Windows: $($os.Caption) (build $($os.BuildNumber)) | Usuário: $($env:USERNAME)"
     Update-Status "--> RAM: $([math]::Round($cs.TotalPhysicalMemory/1GB,1)) GB | Uptime: $([int]$up.TotalDays)d $($up.Hours)h $($up.Minutes)m"
     Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {
         Update-Status "--> Disco $($_.DeviceID) livre $([math]::Round($_.FreeSpace/1GB,1)) GB de $([math]::Round($_.Size/1GB,1)) GB"
     }
-    if ($up.TotalDays -ge 14) { Update-Status "AVISO: a maquina esta ligada ha mais de 14 dias; recomenda-se reiniciar." }
+    if ($up.TotalDays -ge 14) { Update-Status "AVISO: a máquina esta ligada há mais de 14 dias; recomenda-se reiniciar." }
 }
 
 function Export-SoftwareInventory {
     $paths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*")
     $apps = Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
-        Select-Object @{n='Nome';e={$_.DisplayName}}, @{n='Versao';e={$_.DisplayVersion}}, @{n='Fabricante';e={$_.Publisher}} |
+        Select-Object @{n='Nome';e={$_.DisplayName}}, @{n='Versão';e={$_.DisplayVersion}}, @{n='Fabricante';e={$_.Publisher}} |
         Sort-Object Nome -Unique
     $desktop = [Environment]::GetFolderPath('Desktop')
-    $file = Join-Path $desktop ("Inventario-Softwares-{0}-{1}.csv" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd'))
+    $file = Join-Path $desktop ("Inventário-Softwares-{0}-{1}.csv" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd'))
     $apps | Export-Csv -Path $file -NoTypeInformation -Encoding UTF8 -Delimiter ';'
-    Update-Status "--> Inventario com $(@($apps).Count) aplicativos salvo em: $file"
+    Update-Status "--> Inventário com $(@($apps).Count) aplicativos salvo em: $file"
 }
 
 function Clear-PrintQueue {
-    if (-not (Confirm-Action "Isso vai parar o servico de impressao e APAGAR todos os documentos na fila de impressao. Deseja continuar?")) { return "CANCELADO" }
+    if (-not (Confirm-Action "Isso vai parar o serviço de impressão e APAGAR todos os documentos na fila de impressão. Deseja continuar?")) { return "CANCELADO" }
     Stop-Service -Name Spooler -Force -ErrorAction Stop
     $spool = Join-Path $env:windir "System32\spool\PRINTERS"
     Get-ChildItem -LiteralPath $spool -File -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     Start-Service -Name Spooler -ErrorAction Stop
-    Update-Status "--> Fila de impressao limpa e servico Spooler reiniciado."
+    Update-Status "--> Fila de impressão limpa e serviço Spooler reiniciado."
 }
 
 function Reset-StoreCache {
@@ -329,11 +330,12 @@ function Update-RegisteredAppsListAsync {
     Start-AZAsync -Work $script:installedAppsWork -OnDone {
         param($r)
         Set-InstalledAppsData @($r)
+        Set-AZCache 'installedApps' @($script:cachedInstalledApps.Values | ForEach-Object { @{ Name = $_.Name; Version = "$($_.Version)"; Publisher = "$($_.Publisher)"; UninstallString = "$($_.UninstallString)"; Origin = "$($_.Origin)" } })
         Update-Status "... Aplicativos instalados carregados: $($script:cachedInstalledApps.Count)."
         if ($script:installedAppsDoneCb) { & $script:installedAppsDoneCb }
     } -OnError {
         param($m)
-        Update-Status "AVISO: nao foi possivel listar os aplicativos instalados: $m"
+        Update-Status "AVISO: não foi possível listar os aplicativos instalados: $m"
         if ($script:installedAppsErrCb) { & $script:installedAppsErrCb }
     }
     $script:installedAppsErrCb = $OnError
@@ -351,7 +353,7 @@ function Update-SelectedChocoApps {
     try {
         Ensure-ChocolateyIsInstalled | Out-Null
     } catch {
-        Update-Status "ERRO: Chocolatey nao esta instalado ou falhou ao instalar. A atualizacao foi cancelada."
+        Update-Status "ERRO: Chocolatey não está instalado ou falhou ao instalar. A atualização foi cancelada."
         $scanChocoButton.Enabled = $true
         $updateChocoButton.Enabled = $true
         return
@@ -449,7 +451,7 @@ function Uninstall-SelectedApps {
    Start-Execution -CustomTasks $customTasksToRun
 }
 function Refresh-AppLists {
-    Update-Status "Execucao finalizada. Atualizando listas de aplicativos..."
+    Update-Status "Execução finalizada. Atualizando listas de aplicativos..."
     Run-Task "Atualizando lista de apps desatualizados (Choco)" { Scan-OutdatedChocoApps }
     Run-Task "Atualizando lista de todos os apps (Registro)" { Scan-RegistryApps }
     Run-Task "Atualizando status na arvore de softwares" { Populate-AppsTreeView }
@@ -473,7 +475,7 @@ function Check-WindowsFeaturesStatus {
     $loadingItem = New-Object System.Windows.Forms.ListViewItem("Analisando, por favor aguarde...")
     $loadingItem.ForeColor = (Get-AZSemanticColor 'Info')
     $windowsFeaturesListView.Items.Add($loadingItem)
-    Update-Status "Iniciando analise dos Recursos do Windows... (A UI pode congelar por um momento)"
+    Update-Status "Iniciando análise dos Recursos do Windows... (A UI pode congelar por um momento)"
     
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     
@@ -494,7 +496,7 @@ function Check-WindowsFeaturesStatus {
 
         if ($results) {
             $script:cachedWindowsFeatures = $results
-            Update-Status "Analise concluida. Populando a lista com $($results.Count) recursos..."
+            Update-Status "Análise concluída. Populando a lista com $($results.Count) recursos..."
 
             foreach ($feature in $script:cachedWindowsFeatures) {
                 $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName) # Primeira coluna e o Nome Tecnico
@@ -511,11 +513,11 @@ function Check-WindowsFeaturesStatus {
             }
             Update-Status "Lista de Recursos do Windows carregada com sucesso."
         } else {
-            Update-Status "AVISO: Nenhum recurso opcional foi encontrado apos a analise."
+            Update-Status "AVISO: Nenhum recurso opcional foi encontrado após a análise."
         }
 
     } catch {
-        Update-Status "ERRO CRITICO ao analisar Recursos do Windows: $($_.Exception.Message)"
+        Update-Status "ERRO CRÍTICO ao analisar Recursos do Windows: $($_.Exception.Message)"
         $windowsFeaturesListView.Items.Clear()
         $errorItem = New-Object System.Windows.Forms.ListViewItem("Falha ao carregar recursos. Verifique o log.")
         $errorItem.ForeColor = (Get-AZSemanticColor 'Bad')
@@ -557,7 +559,7 @@ function Analyze-Bloatware {
                 $item.ForeColor = (Get-AZSemanticColor 'Ok')
                 $item.Tag = @{ A = "Remove"; P = $app.PackageFullName }
             } else {
-                $item.SubItems.Add("Nao Encontrado") | Out-Null
+                $item.SubItems.Add("Não Encontrado") | Out-Null
                 $item.ForeColor = (Get-AZSemanticColor 'Muted')
                 
                 # Se tiver ID do Winget, preparamos para instalar, mas o Winget so sera validado
@@ -589,13 +591,13 @@ function Apply-BloatwareActions {
         return
     }
     
-    if (-not (Confirm-Action "Aplicar acoes em $($items.Count) apps?")) {
+    if (-not (Confirm-Action "Aplicar ações em $($items.Count) apps?")) {
         $panel.AnalyzeButton.Enabled = $true
         $panel.CleanButton.Enabled = $true
         return
     }
     
-    Run-Task "Aplicar Acoes nos Apps Nativos" {
+    Run-Task "Aplicar Ações nos Apps Nativos" {
 	# --- INICIO DA VALIDACAO DE DEPENDENCIA ---
         # Garante que o winget esta disponivel antes de tentar usa-lo
         $wingetAvailable = $false
@@ -604,7 +606,7 @@ function Apply-BloatwareActions {
         } catch {
              # Se a instalacao falhar, apenas registra o erro mas nao para o Run-Task
              # Isso permite que a funcao 'Remove' (que nao usa winget) ainda funcione.
-            Update-Status "ERRO: Falha ao instalar o Winget. Acoes de 'Install' ou 'Upgrade' podem falhar. Erro: $($_.Exception.Message)"
+            Update-Status "ERRO: Falha ao instalar o Winget. Ações de 'Install' ou 'Upgrade' podem falhar. Erro: $($_.Exception.Message)"
         }
 		
         foreach ($item in $items) {
@@ -656,7 +658,7 @@ function Analyze-RegistryIssues {
                     $loc = $_.GetValue("InstallLocation")
                     if ($loc -and -not (Test-Path -LiteralPath $loc -ErrorAction SilentlyContinue)) {
                         $res.Add(@{
-                            Type        = "Desinstalador Orfao"
+                            Type        = "Desinstalador Órfão"
                             Path        = $_.PSPath
                             DisplayPath = $_.Name
                             Location    = "Pasta: $loc"
@@ -699,7 +701,7 @@ function Analyze-RegistryIssues {
 
                             if (-not $pathIsValid) {
                                 $res.Add(@{
-                                    Type        = "Inicializacao Invalida"
+                                    Type        = "Inicialização Inválida"
                                     Path        = $key.PSPath
                                     DisplayPath = $key.Name
                                     Location    = "Valor: $val"
@@ -720,7 +722,7 @@ function Analyze-RegistryIssues {
                         if (-not [string]::IsNullOrWhiteSpace($folderPath) -and $folderPath.Contains("\")) {
                             if (-not (Test-Path -LiteralPath $folderPath -ErrorAction SilentlyContinue)) {
                                 $res.Add(@{
-                                    Type        = "Pasta de Instalador Invalida"
+                                    Type        = "Pasta de Instalador Inválida"
                                     Path        = $key.PSPath
                                     DisplayPath = "Installer Reference"
                                     Location    = $folderPath
@@ -766,7 +768,7 @@ function Analyze-RegistryIssues {
                         if ($pathToFile -is [string] -and $pathToFile.Contains("\")) {
                             if (-not (Test-Path -LiteralPath $pathToFile -ErrorAction SilentlyContinue)) {
                                 $res.Add(@{
-                                    Type        = "Arquivo de Ajuda Invalido"
+                                    Type        = "Arquivo de Ajuda Inválido"
                                     Path        = $key.PSPath
                                     DisplayPath = "Help File"
                                     Location    = $pathToFile
@@ -796,7 +798,7 @@ function Analyze-RegistryIssues {
                                 Type        = "Cache MUI Obsoleto"
                                 Path        = $key.PSPath
                                 DisplayPath = $key.Name
-                                Location    = "Executavel: $exe"
+                                Location    = "Executável: $exe"
                                 Tag         = @{ Path = $key.PSPath; ValueName = $val }
                             })
                         }
@@ -811,7 +813,7 @@ function Analyze-RegistryIssues {
                     $defaultVal = $_.GetValue($null)
                     if ($defaultVal -and ($defaultVal -match "\.exe") -and -not (Test-Path -LiteralPath ($defaultVal -replace '"','') -ErrorAction SilentlyContinue)) {
                         $res.Add(@{
-                            Type        = "App Path Invalido"
+                            Type        = "App Path Inválido"
                             Path        = $_.PSPath
                             DisplayPath = $_.PSChildName
                             Location    = $defaultVal
@@ -857,7 +859,7 @@ function Analyze-RegistryIssues {
                         }
                         if (-not $mruList) {
                             $res.Add(@{
-                                Type        = "Extensao nao usada"
+                                Type        = "Extensão não usada"
                                 Path        = $_.PSPath
                                 DisplayPath = $ext
                                 Location    = "HKCU\...\FileExts"
@@ -939,7 +941,7 @@ function Analyze-RegistryIssues {
                                                 $res.Add(@{
                                                     Type        = "Erros ActiveX/COM"
                                                     Path        = "HKCR\CLSID\$name"
-                                                    DisplayPath = "CLSID Invalido"
+                                                    DisplayPath = "CLSID Inválido"
                                                     Location    = $path
                                                     Tag         = "HKCR:\CLSID\$name"
                                                 })
@@ -961,7 +963,7 @@ function Analyze-RegistryIssues {
                 
                 # Feedback visual no log para o usuario saber que o filtro esta ativo
                 if ($protectedCount -gt 0) {
-                    Update-Status " ... Info: $protectedCount chaves de sistema protegidas foram ignoradas por seguranca."
+                    Update-Status " ... Info: $protectedCount chaves de sistema protegidas foram ignoradas por segurança."
                 }
             }
 
@@ -1075,7 +1077,7 @@ function Set-RegistryKeyFullControl {
         # Retorna o caminho fisico corrigido para que o comando de deletar use o mesmo
         return $cleanPath
     } catch {
-        Update-Status "Falha de permissao em $RegPath : $($_.Exception.Message)"
+        Update-Status "Falha de permissão em $RegPath : $($_.Exception.Message)"
         return $null
     }
 }
@@ -1170,7 +1172,7 @@ function Clean-SelectedRegistryIssues {
                 } catch { $canDelete = $false }
 
                 if (-not $canDelete) {
-                    Update-Status "   -> FALHA: Chave protegida pelo sistema (sem permissao Delete)"
+                    Update-Status "   -> FALHA: Chave protegida pelo sistema (sem permissão Delete)"
                     $failed++
                     continue
                 }
@@ -1232,16 +1234,16 @@ function Clean-SelectedRegistryIssues {
                 }
 
             } catch {
-                Update-Status "   -> ERRO CRITICO: $($_.Exception.Message)"
+                Update-Status "   -> ERRO CRÍTICO: $($_.Exception.Message)"
                 $failed++
             }
         }
 
         Update-Status "===================================================="
-        Update-Status "Limpeza concluida!"
+        Update-Status "Limpeza concluída!"
         Update-Status "Removidos com sucesso: $cleaned"
         if ($failed -gt 0) {
-            Update-Status "Falhas (protegidos ou inacessiveis): $failed"
+            Update-Status "Falhas (protegidos ou inacessíveis): $failed"
         }
         Update-Status "===================================================="
 
@@ -1281,7 +1283,7 @@ function Populate-AppsTreeView {
             }
             # Nova versao disponivel segundo 'choco outdated'
             if ($pkgKey -and $script:chocoOutdatedMap -and $script:chocoOutdatedMap.ContainsKey($pkgKey)) {
-                $node.Text += " -> NOVA VERSAO v$($script:chocoOutdatedMap[$pkgKey])"
+                $node.Text += " -> NOVA VERSÃO v$($script:chocoOutdatedMap[$pkgKey])"
                 $node.ForeColor = (Get-AZSemanticColor 'Warn')
             }
             if ($isShared) { $node.Text += " [compartilhado]" } elseif ($isCustom) { $node.Text += " [personalizado]" }

@@ -247,6 +247,8 @@ namespace AZTools.Launcher
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WorkingDirectory = workDir;
+            psi.EnvironmentVariables["AZTOOLS_LAUNCHER"] = "exe";
+            psi.EnvironmentVariables["AZTOOLS_EXE"] = Assembly.GetExecutingAssembly().Location;
             Log("Iniciando: " + ps + " " + psi.Arguments);
             using (Process p = Process.Start(psi))
             {

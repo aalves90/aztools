@@ -7,7 +7,7 @@ $script:initialScanTimer = New-Object System.Windows.Forms.Timer
 $script:initialScanTimer.Interval = 100
 $script:initialScanTimer.Add_Tick({
     $script:initialScanTimer.Stop()
-    Update-Status ">>> Interface carregada. Selecione a aba desejada. O Carregamento sera feito aba a aba"
+    Update-Status ">>> Interface carregada. Selecione a aba desejada. O Carregamento será feito aba a aba"
 })
 
 $form.Add_Shown({
@@ -17,6 +17,7 @@ $form.Add_Shown({
     Update-Status "$($script:appVersionInfo) || CDW"
     try { $toolTipAccess.SetToolTip($titleLabel, $script:appVersionInfo) } catch { }
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
+    Start-AZUpdateCheck  # confere se ha versao nova do proprio AZTools
     
     # Logo e favicon (personalizados no Configurador, ou o logo padrao online)
     Set-AZLogo
@@ -26,7 +27,7 @@ $form.Add_Shown({
  Populate-GodModeList
     Set-FormTitleBarColor -Form $form -TitleBarBackgroundColor $script:themeColors.Accent -TitleBarTextColor $script:themeColors.ForegroundButton
     
-    Update-Status "Interface pronta. Iniciando analises..."
+    Update-Status "Interface pronta. Iniciando análises..."
     
     # Inicia o timer que acabamos de criar acima
     if ($script:initialScanTimer) {

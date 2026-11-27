@@ -57,6 +57,24 @@ function Build-AppTasks {
     }
 }
 
+function Initialize-AZSoftwareData {
+    # Usa os dados do cache (instantaneo) e so consulta de novo se estiverem velhos; os botoes de scan sempre atualizam.
+    $resetFlag = { $script:softwaresTabHasBeenAnalyzed = $false }   # falhou: tenta de novo ao reabrir a aba
+    $apps = Get-AZCache 'installedApps'
+    if ($apps -and $apps.AgeMinutes -lt 360 -and @($apps.Data).Count -gt 0) {
+        Set-InstalledAppsData @(@($apps.Data) | ForEach-Object { [pscustomobject]@{ Name = "$($_.Name)"; Version = "$($_.Version)"; Publisher = "$($_.Publisher)"; UninstallString = "$($_.UninstallString)"; Origin = "$($_.Origin)" } })
+        Update-Status "Softwares instalados: dados do cache de $(Format-AZCacheTime $apps.Time) (use 'Escanear' para atualizar)."
+    } else { Update-RegisteredAppsListAsync -OnDone { Populate-AppsTreeView } -OnError $resetFlag }
+    $ch = Get-AZCache 'choco'
+    if ($ch -and $ch.AgeMinutes -lt 120 -and $ch.Data) {
+        $map = @{}; if ($ch.Data.Installed) { foreach ($p in $ch.Data.Installed.PSObject.Properties) { $map[$p.Name] = "$($p.Value)" } }
+        $out = @(@($ch.Data.Outdated) | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Name = "$($_.Name)"; Current = "$($_.Current)"; Available = "$($_.Available)" } })
+        Set-ChocoScanResult $map $out
+        Update-Status "Chocolatey: dados do cache de $(Format-AZCacheTime $ch.Time) (use 'Scanner' para atualizar)."
+    } else { Scan-OutdatedChocoAppsAsync -OnDone { Populate-AppsTreeView } -OnError $resetFlag }
+    Populate-AppsTreeView
+}
+
 function Refresh-AZSoftwareList {
     Save-AZDraft
     Merge-AZCustomApps
@@ -68,7 +86,7 @@ function Install-CustomUrlApp {
     # Instalador (.exe/.msi) baixado de uma URL https, com SHA256 opcional e instalacao silenciosa.
     param([string]$Name, [string]$Url, [string]$SilentArgs = "", [string]$Sha256 = "", [string]$Executable = "")
     $uri = $null
-    if (-not [System.Uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') { throw "URL invalida (somente https): $Url" }
+    if (-not [System.Uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') { throw "URL inválida (somente https): $Url" }
     $fileName = [System.IO.Path]::GetFileName($uri.AbsolutePath)
     if ($fileName -notmatch '^[\w\-. ()]+\.(exe|msi)$') { throw "A URL deve apontar diretamente para um arquivo .exe ou .msi." }
     Test-NetConnectionSafe
@@ -83,10 +101,10 @@ function Install-CustomUrlApp {
         $wc.DownloadFile($Url, $installer)
         if ($Sha256) {
             $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLower()
-            if ($actual -ne $Sha256.ToLower()) { throw "SHA256 do instalador nao confere (esperado $Sha256, obtido $actual). Instalacao cancelada." }
+            if ($actual -ne $Sha256.ToLower()) { throw "SHA256 do instalador não confere (esperado $Sha256, obtido $actual). Instalação cancelada." }
             Update-Status "--> Integridade verificada (SHA256 OK)."
         } else {
-            Update-Status "AVISO: nenhum SHA256 informado; a integridade do instalador nao foi verificada."
+            Update-Status "AVISO: nenhum SHA256 informado; a integridade do instalador não foi verificada."
         }
         Update-Status "--> Instalando $Name (silencioso)..."
         if ($fileName -like '*.msi') {
@@ -98,7 +116,7 @@ function Install-CustomUrlApp {
             $p = Start-Process -FilePath $installer -Wait -PassThru
         }
         if ($p.ExitCode -in @(1641, 3010)) { $script:rebootRequired = $true }
-        elseif ($p.ExitCode -ne 0) { throw "O instalador de '$Name' retornou o codigo $($p.ExitCode)." }
+        elseif ($p.ExitCode -ne 0) { throw "O instalador de '$Name' retornou o código $($p.ExitCode)." }
         Update-Status "--> $Name instalado."
         if ($Executable) {
             $exePath = Find-ExecutablePath -ExecutableName $Executable | Select-Object -First 1
@@ -116,7 +134,7 @@ function New-AZUiButton($text, $x, $y, $w = 90) { $b = New-Object System.Windows
 function Show-AZAddSoftware {
     param([switch]$ForceShared)
     if ($ForceShared -and -not (Test-AZIsAdmin)) { return }
-    if (-not (Test-AZCanEditPersonal)) { [System.Windows.Forms.MessageBox]::Show($form, "O administrador desativou a inclusao de itens pessoais. Peca a um administrador para compartilhar o item.", "Adicionar", "OK", "Information") | Out-Null; return }
+    if (-not (Test-AZCanEditPersonal)) { [System.Windows.Forms.MessageBox]::Show($form, "O administrador desativou a inclusão de itens pessoais. Peca a um administrador para compartilhar o item.", "Adicionar", "OK", "Information") | Out-Null; return }
     $ui = @{}
     $script:addUi = $ui
     $dlg = New-Object System.Windows.Forms.Form
@@ -159,7 +177,7 @@ function Show-AZAddSoftware {
     $ui.Args = New-Object System.Windows.Forms.TextBox; $ui.Args.Location = New-Object System.Drawing.Point(130, 40); $ui.Args.Width = 410
     $pUrl.Controls.Add((New-AZUiLabel "SHA256 (opcional):" 15 75 115))
     $ui.Sha = New-Object System.Windows.Forms.TextBox; $ui.Sha.Location = New-Object System.Drawing.Point(130, 75); $ui.Sha.Width = 410; $ui.Sha.MaxLength = 64
-    $lblUrlHint = New-AZUiLabel "A URL deve apontar direto para um .exe ou .msi. Ex. de args: /S, /silent, /VERYSILENT. Para .msi, /qn e adicionado automaticamente. Informar o SHA256 e recomendado." 130 108 410
+    $lblUrlHint = New-AZUiLabel "A URL deve apontar direto para um .exe ou .msi. Ex. de args: /S, /silent, /VERYSILENT. Para .msi, /qn e adicionado automaticamente. Informar o SHA256 é recomendado." 130 108 410
     $lblUrlHint.Height = 60; $lblUrlHint.TextAlign = "TopLeft"
     $pUrl.Controls.AddRange(@($ui.Url, $ui.Args, $ui.Sha, $lblUrlHint))
 
@@ -167,17 +185,17 @@ function Show-AZAddSoftware {
     $pWeb = New-Object System.Windows.Forms.Panel; $pWeb.Location = New-Object System.Drawing.Point(0, 120); $pWeb.Size = New-Object System.Drawing.Size(565, 190)
     $pWeb.Controls.Add((New-AZUiLabel "Link (http/https):" 15 5 115))
     $ui.WebUrl = New-Object System.Windows.Forms.TextBox; $ui.WebUrl.Location = New-Object System.Drawing.Point(130, 5); $ui.WebUrl.Width = 410
-    $lblWebHint = New-AZUiLabel "Cria um atalho na Area de Trabalho que abre o link no Microsoft Edge como aplicativo." 130 38 410
+    $lblWebHint = New-AZUiLabel "Cria um atalho na Área de Trabalho que abre o link no Microsoft Edge como aplicativo." 130 38 410
     $lblWebHint.Height = 40; $lblWebHint.TextAlign = "TopLeft"
     $pWeb.Controls.AddRange(@($ui.WebUrl, $lblWebHint))
     $ui.PChoco = $pChoco; $ui.PUrl = $pUrl; $ui.PWeb = $pWeb
     $dlg.Controls.AddRange(@($pChoco, $pUrl, $pWeb))
 
-    $ui.ExeLabel = New-AZUiLabel "Executavel (opcional):" 15 318 125
+    $ui.ExeLabel = New-AZUiLabel "Executável (opcional):" 15 318 125
     $ui.Exe = New-Object System.Windows.Forms.TextBox; $ui.Exe.Location = New-Object System.Drawing.Point(145, 318); $ui.Exe.Width = 395; $ui.Exe.MaxLength = 100
-    $ui.ExeHint = New-AZUiLabel "Se informado (ex.: app.exe), o programa e aberto apos a instalacao." 145 346 395
+    $ui.ExeHint = New-AZUiLabel "Se informado (ex.: app.exe), o programa e aberto após a instalação." 145 346 395
     $dlg.Controls.AddRange(@($ui.ExeLabel, $ui.Exe, $ui.ExeHint))
-    $ui.Shared = New-Object System.Windows.Forms.CheckBox; $ui.Shared.Text = "Compartilhar com TODOS os usuarios (so vale apos Publicar no repositorio)"; $ui.Shared.Location = New-Object System.Drawing.Point(15, 404); $ui.Shared.Width = 530
+    $ui.Shared = New-Object System.Windows.Forms.CheckBox; $ui.Shared.Text = "Compartilhar com TODOS os usuários (só vale após Publicar no repositório)"; $ui.Shared.Location = New-Object System.Drawing.Point(15, 404); $ui.Shared.Width = 530
     $ui.Shared.Visible = (Test-AZIsAdmin); $ui.Shared.Checked = [bool]$ForceShared; if ($ForceShared) { $ui.Shared.Enabled = $false }
     $dlg.Controls.Add($ui.Shared)
 
@@ -217,12 +235,12 @@ function Show-AZAddSoftware {
             $kindText = "$($u.Kind.SelectedItem)"
             $kind = if ($kindText -eq "Pacote Chocolatey") { 'choco' } elseif ($kindText -like "Instalador*") { 'url' } else { 'web' }
             $name = ($u.Name.Text -replace '[\x00-\x1F]', '').Trim()
-            if ($name.Length -lt 2) { throw "Informe um nome (minimo 2 caracteres)." }
+            if ($name.Length -lt 2) { throw "Informe um nome (mínimo 2 caracteres)." }
 
             # Nome unico entre apps (ou entre atalhos)
             $existing = if ($kind -eq 'web') { @($script:config.WebShortcuts | ForEach-Object { $_.Name }) }
                         else { @(@($script:config.RecommendedApps) + @($script:config.OptionalApps) + @($script:config.RemoteAccessApps) | ForEach-Object { $_.Name }) }
-            if ($existing -contains $name) { throw "Ja existe um item chamado '$name'. Escolha outro nome." }
+            if ($existing -contains $name) { throw "Já existe um item chamado '$name'. Escolha outro nome." }
 
             $entry = @{ Kind = $kind; Name = $name }
             if ($kind -eq 'web') {
@@ -233,11 +251,11 @@ function Show-AZAddSoftware {
             } else {
                 $entry.Category = switch ("$($u.Cat.SelectedItem)") { 'Aplicativos Recomendados' { 'Recommended' } 'Acessos Remotos' { 'Remote' } default { 'Optional' } }
                 $exe = $u.Exe.Text.Trim()
-                if ($exe -and $exe -notmatch '^[\w\-. ()+]+\.exe$') { throw "Executavel invalido (use apenas o nome do arquivo, ex.: app.exe)." }
+                if ($exe -and $exe -notmatch '^[\w\-. ()+]+\.exe$') { throw "Executável inválido (use apenas o nome do arquivo, ex.: app.exe)." }
                 $entry.Executable = $exe
                 if ($kind -eq 'choco') {
                     $id = $u.ChocoId.Text.Trim()
-                    if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._\-]{0,99}$') { throw "ID de pacote Chocolatey invalido." }
+                    if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._\-]{0,99}$') { throw "ID de pacote Chocolatey inválido." }
                     $entry.ChocoPackage = $id
                 } else {
                     $uri = $null
@@ -245,21 +263,21 @@ function Show-AZAddSoftware {
                     if (-not [System.Uri]::TryCreate($link, [System.UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') { throw "URL invalida. O instalador deve usar https://." }
                     if ([System.IO.Path]::GetFileName($uri.AbsolutePath) -notmatch '^[\w\-. ()]+\.(exe|msi)$') { throw "A URL deve apontar direto para um arquivo .exe ou .msi." }
                     $sha = $u.Sha.Text.Trim()
-                    if ($sha -and $sha -notmatch '^[0-9A-Fa-f]{64}$') { throw "SHA256 invalido (64 caracteres hexadecimais)." }
+                    if ($sha -and $sha -notmatch '^[0-9A-Fa-f]{64}$') { throw "SHA256 inválido (64 caracteres hexadecimais)." }
                     $entry.Url = $link; $entry.SilentArgs = $u.Args.Text.Trim(); $entry.Sha256 = $sha
                 }
             }
             if ($u.Shared.Checked -and (Test-AZIsAdmin)) {
                 $norm = ConvertTo-AZSharedEntry $entry
-                if (-not $norm) { throw "Item invalido para compartilhar. Instaladores por URL exigem SHA256 (64 caracteres hexadecimais)." }
+                if (-not $norm) { throw "Item inválido para compartilhar. Instaladores por URL exigem SHA256 (64 caracteres hexadecimais)." }
                 $d = Get-AZDraft; $d.SharedApps = @(@($d.SharedApps) + $norm)
                 Refresh-AZSoftwareList
-                Update-Status "Item COMPARTILHADO adicionado: $name ($kind) - pendente de publicacao (menu Admin > Administracao > Publicar)."
+                Update-Status "Item COMPARTILHADO adicionado: $name ($kind) - pendente de publicação (menu Admin > Administração > Publicar)."
             } else {
-                if (-not (Test-AZCanEditPersonal)) { throw "O administrador desativou a inclusao de itens pessoais." }
+                if (-not (Test-AZCanEditPersonal)) { throw "O administrador desativou a inclusão de itens pessoais." }
                 $previousCustom = $script:settings.CustomApps
                 $script:settings.CustomApps = @(@($script:settings.CustomApps) + $entry)
-                if (-not (Save-AZSettings)) { $script:settings.CustomApps = $previousCustom; throw "Nao foi possivel salvar as configuracoes." }
+                if (-not (Save-AZSettings)) { $script:settings.CustomApps = $previousCustom; throw "Não foi possível salvar as configurações." }
                 Refresh-AZSoftwareList
                 Update-Status "Item personalizado adicionado: $name ($kind)."
             }
@@ -280,18 +298,18 @@ function Remove-AZCustomSoftware {
     $node = $appsTreeView.SelectedNode
     if (-not $node -or -not $node.Tag) { [System.Windows.Forms.MessageBox]::Show("Selecione na arvore um item personalizado para remover.", "Remover", "OK", "Information") | Out-Null; return }
     $name = ([string]$node.Tag) -replace '^Criar Atalho: ', ''
-    if (-not (Test-AZCanEditPersonal)) { [System.Windows.Forms.MessageBox]::Show("O administrador desativou a remocao de itens pessoais.", "Remover", "OK", "Information") | Out-Null; return }
+    if (-not (Test-AZCanEditPersonal)) { [System.Windows.Forms.MessageBox]::Show("O administrador desativou a remoção de itens pessoais.", "Remover", "OK", "Information") | Out-Null; return }
     $shared = @((Get-AZEffectiveShared).SharedApps | Where-Object { $_.Name -eq $name }) | Select-Object -First 1
     if ($shared) {
         if (-not (Test-AZIsAdmin)) { [System.Windows.Forms.MessageBox]::Show("'$name' e um item compartilhado: somente administradores podem remove-lo.", "Remover", "OK", "Information") | Out-Null; return }
-        if (-not (Confirm-Action "Remover '$name' dos itens COMPARTILHADOS (vale para todos apos publicar)?`n(Isto nao desinstala o programa.)")) { return }
+        if (-not (Confirm-Action "Remover '$name' dos itens COMPARTILHADOS (vale para todos após publicar)?`n(Isto não desinstala o programa.)")) { return }
         $d = Get-AZDraft; $d.SharedApps = @(@($d.SharedApps) | Where-Object { $_.Name -ne $name })
-        Refresh-AZSoftwareList; Update-Status "Item compartilhado removido: $name (pendente de publicacao)."
+        Refresh-AZSoftwareList; Update-Status "Item compartilhado removido: $name (pendente de publicação)."
         return
     }
     $target = @($script:settings.CustomApps | Where-Object { $_.Name -eq $name }) | Select-Object -First 1
-    if (-not $target) { [System.Windows.Forms.MessageBox]::Show("'$name' nao e um item personalizado (itens padrao nao podem ser removidos).", "Remover", "OK", "Information") | Out-Null; return }
-    if (-not (Confirm-Action "Remover '$name' da lista de softwares personalizados?`n(Isto nao desinstala o programa.)")) { return }
+    if (-not $target) { [System.Windows.Forms.MessageBox]::Show("'$name' não é um item personalizado (itens padrão não podem ser removidos).", "Remover", "OK", "Information") | Out-Null; return }
+    if (-not (Confirm-Action "Remover '$name' da lista de softwares personalizados?`n(Isto não desinstala o programa.)")) { return }
     $previousCustom = $script:settings.CustomApps
     $script:settings.CustomApps = @(@($script:settings.CustomApps) | Where-Object { $_.Name -ne $name })
     if (Save-AZSettings) { Refresh-AZSoftwareList; Update-Status "Item personalizado removido: $name." }
@@ -307,7 +325,7 @@ function Remove-AZCustomSoftware {
 #   O Admin edita localmente e usa "Publicar" (grava os arquivos na pasta do repositorio e, se
 #   confirmar, faz git add/commit/push). Quem controla a escrita de verdade e o acesso ao repositorio.
 # ===================================================================================
-$script:session = @{ Role = 'Usuario'; User = '' }
+$script:session = @{ Role = 'Usuário'; User = '' }
 $script:sharedConfig = $null     # configuracao efetiva (repositorio ou cache)
 $script:sharedDraft  = $null     # alteracoes do admin ainda NAO publicadas
 $script:sharedCacheFile = Join-Path $script:settingsDir "shared-config.cache.json"
@@ -486,7 +504,7 @@ function Start-AZSharedSync {
         $expected = ([System.Text.Encoding]::UTF8.GetString($hashBytes).TrimStart([char]0xFEFF) -split '\s+')[0].Trim().ToLower()
         $sha = [System.Security.Cryptography.SHA256]::Create()
         $actual = ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLower()
-        if ($expected -notmatch '^[0-9a-f]{64}$' -or $expected -ne $actual) { throw "hash SHA256 da configuracao compartilhada nao confere (arquivo ignorado)." }
+        if ($expected -notmatch '^[0-9a-f]{64}$' -or $expected -ne $actual) { throw "hash SHA256 da configuração compartilhada não confere (arquivo ignorado)." }
         return @{ Status = 'Ok'; Text = [System.Text.Encoding]::UTF8.GetString($bytes) }
     } -OnDone {
         param($r)
@@ -494,16 +512,16 @@ function Start-AZSharedSync {
         if ($res -and $res.Status -eq 'Ok') {
             if (Set-AZSharedFromText "$($res.Text)" $true) {
                 $n = @($script:sharedConfig.SharedApps).Count
-                Update-Status "Configuracao compartilhada carregada do repositorio ($n item(ns) compartilhado(s))."
+                Update-Status "Configuração compartilhada carregada do repositório ($n item(ns) compartilhado(s))."
                 Refresh-AZSoftwareList
                 Update-AZAccessUi
-            } else { Update-Status "AVISO: configuracao compartilhada invalida; mantida a anterior." }
+            } else { Update-Status "AVISO: configuração compartilhada inválida; mantida a anterior." }
         } else {
-            Update-Status "Nenhuma configuracao compartilhada publicada no repositorio ainda."
+            Update-Status "Nenhuma configuração compartilhada publicada no repositório ainda."
         }
     } -OnError {
         param($m)
-        Update-Status "AVISO: nao foi possivel atualizar a configuracao compartilhada ($m). Usando o ultimo cache."
+        Update-Status "AVISO: não foi possível atualizar a configuração compartilhada ($m). Usando o último cache."
     }
 }
 
@@ -519,7 +537,7 @@ function Show-AZCredentialDialog {
         $lh = New-AZUiLabel $Hint 15 $y 340; $lh.Height = 48; $lh.TextAlign = "TopLeft"; $dlg.Controls.Add($lh); $y += 55
     }
     if ($Mode -ne 'Password') {
-        $dlg.Controls.Add((New-AZUiLabel "Usuario:" 15 $y 100))
+        $dlg.Controls.Add((New-AZUiLabel "Usuário:" 15 $y 100))
         $ctl.User = New-Object System.Windows.Forms.TextBox; $ctl.User.Location = New-Object System.Drawing.Point(120, $y); $ctl.User.Width = 235; $ctl.User.MaxLength = 40
         $dlg.Controls.Add($ctl.User); $y += 35
     }
@@ -539,10 +557,10 @@ function Show-AZCredentialDialog {
     $ok.Add_Click({
         $c = $script:credCtl
         $u = if ($c.User) { $c.User.Text.Trim() } else { "" }
-        if ($script:credMode -ne 'Password' -and $u -notmatch '^[\w.\-@]{2,40}$') { [System.Windows.Forms.MessageBox]::Show($script:credDlg, "Usuario invalido (2 a 40 caracteres: letras, numeros, . _ - @).", "Credenciais", "OK", "Warning") | Out-Null; return }
+        if ($script:credMode -ne 'Password' -and $u -notmatch '^[\w.\-@]{2,40}$') { [System.Windows.Forms.MessageBox]::Show($script:credDlg, "Usuário inválido (2 a 40 caracteres: letras, números, . _ - @).", "Credenciais", "OK", "Warning") | Out-Null; return }
         if ($script:credMode -ne 'Login') {
             if ($c.Pwd.Text.Length -lt 8) { [System.Windows.Forms.MessageBox]::Show($script:credDlg, "A senha deve ter pelo menos 8 caracteres.", "Credenciais", "OK", "Warning") | Out-Null; return }
-            if ($c.Pwd.Text -ne $c.Pwd2.Text) { [System.Windows.Forms.MessageBox]::Show($script:credDlg, "As senhas nao conferem.", "Credenciais", "OK", "Warning") | Out-Null; return }
+            if ($c.Pwd.Text -ne $c.Pwd2.Text) { [System.Windows.Forms.MessageBox]::Show($script:credDlg, "As senhas não conferem.", "Credenciais", "OK", "Warning") | Out-Null; return }
         } elseif ($c.Pwd.Text.Length -eq 0) { return }
         $script:credResult = @{ User = $u; Password = $c.Pwd.Text }
         $script:credDlg.Close()
@@ -559,7 +577,7 @@ function Show-AZCredentialDialog {
 function Update-AZAccessUi {
     if ($accessButton) {
         $accessButton.Text = if (Test-AZIsAdmin) { "Admin: $($script:session.User)" } else { "Entrar" }
-        $toolTipAccess.SetToolTip($accessButton, $(if (Test-AZIsAdmin) { "Perfil Administrador. Clique para o menu." } else { "Perfil Usuario. Clique para entrar como administrador." }))
+        $toolTipAccess.SetToolTip($accessButton, $(if (Test-AZIsAdmin) { "Perfil Administrador. Clique para o menu." } else { "Perfil Usuário. Clique para entrar como administrador." }))
     }
     $can = Test-AZCanEditPersonal
     if ($addCustomButton)    { $addCustomButton.Enabled = $can }
@@ -597,7 +615,7 @@ function Save-AZDraft {
         }
         if (-not (Test-Path -LiteralPath $script:settingsDir)) { New-Item -Path $script:settingsDir -ItemType Directory -Force | Out-Null }
         [System.IO.File]::WriteAllText($script:sharedDraftFile, (ConvertTo-AZSharedJson $script:sharedDraft $script:session.User), (New-Object System.Text.UTF8Encoding($false)))
-    } catch { Update-Status "AVISO: nao foi possivel salvar o rascunho local: $($_.Exception.Message)" }
+    } catch { Update-Status "AVISO: não foi possível salvar o rascunho local: $($_.Exception.Message)" }
 }
 
 function Clear-AZDraft {
@@ -626,7 +644,7 @@ function Get-AZGitEnv([string]$KeyPath = $null) {
 function Invoke-AZGit {
     param([string[]]$Arguments, [string]$RepoDir = "", [int]$TimeoutSec = 90)
     $git = Get-Command git.exe -ErrorAction SilentlyContinue
-    if (-not $git) { throw "Git nao encontrado. Instale o Git for Windows (ex.: choco install git) e tente novamente." }
+    if (-not $git) { throw "Git não encontrado. Instale o Git for Windows (ex.: choco install git) e tente novamente." }
     $a = New-Object System.Collections.Generic.List[string]
     if ($RepoDir) { $a.Add('-C'); $a.Add($RepoDir) }
     $name = "$($script:settings.GitAuthorName)".Trim(); $mail = "$($script:settings.GitAuthorEmail)".Trim()
@@ -640,14 +658,14 @@ function Test-AZGitConnection {
     # Usada pelo Configurador com os valores digitados na tela (ainda nao salvos)
     param([string]$Url, [string]$Branch, [string]$KeyPath)
     $git = Get-Command git.exe -ErrorAction SilentlyContinue
-    if (-not $git) { return @{ Ok = $false; Message = "Git nao encontrado (instale o Git for Windows)." } }
-    if (-not $Url) { return @{ Ok = $false; Message = "Informe o endereco do repositorio remoto." } }
+    if (-not $git) { return @{ Ok = $false; Message = "Git não encontrado (instale o Git for Windows)." } }
+    if (-not $Url) { return @{ Ok = $false; Message = "Informe o endereço do repositório remoto." } }
     if (-not $Branch) { $Branch = 'main' }
-    if ($KeyPath -and -not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) { return @{ Ok = $false; Message = "Arquivo da chave SSH nao encontrado: $KeyPath" } }
+    if ($KeyPath -and -not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) { return @{ Ok = $false; Message = "Arquivo da chave SSH não encontrado: $KeyPath" } }
     try {
         $r = Invoke-NativeCapture -FilePath $git.Source -Arguments @('ls-remote', '--heads', '--', $Url, $Branch) -TimeoutSec 30 -Environment (Get-AZGitEnv $KeyPath)
-        if ($r.ExitCode -eq 0 -and @($r.Lines).Count -gt 0) { return @{ Ok = $true; Message = "Conexao OK: o repositorio respondeu e a branch '$Branch' existe." } }
-        if ($r.ExitCode -eq 0) { return @{ Ok = $false; Message = "Conectou, mas a branch '$Branch' nao existe nesse repositorio." } }
+        if ($r.ExitCode -eq 0 -and @($r.Lines).Count -gt 0) { return @{ Ok = $true; Message = "Conexão OK: o repositório respondeu e a branch '$Branch' existe." } }
+        if ($r.ExitCode -eq 0) { return @{ Ok = $false; Message = "Conectou, mas a branch '$Branch' não existe nesse repositório." } }
         $why = (@($r.ErrLines) | Where-Object { $_ } | Select-Object -First 2) -join ' '
         return @{ Ok = $false; Message = "Falha ($($r.ExitCode)): $why" }
     } catch { return @{ Ok = $false; Message = "Falha: $($_.Exception.Message)" } }
@@ -662,23 +680,23 @@ function Resolve-AZRepo {
     if ($url) {
         $target = if ($repo) { $repo } else { Join-Path $env:LOCALAPPDATA "AZTools\repo" }
         $hasFiles = (Test-Path -LiteralPath $target) -and (@(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue).Count -gt 0)
-        if (-not $hasFiles -and (Confirm-Action "Nao ha copia local do repositorio.`n`nClonar agora?`n$url`npara: $target")) {
+        if (-not $hasFiles -and (Confirm-Action "Não há copia local do repositório.`n`nClonar agora?`n$url`npara: $target")) {
             Update-Status "Clonando $url (branch $branch)..."
             $r = Invoke-AZGit -Arguments @('clone', '--branch', $branch, '--', $url, $target) -TimeoutSec 300
             if ($r.ExitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $target ".git"))) {
                 $script:settings.RepoPath = $target; [void](Save-AZSettings)
-                Update-Status "Repositorio clonado em $target."
+                Update-Status "Repositório clonado em $target."
                 return $target
             }
             $why = (@($r.ErrLines) + @($r.Lines) | Where-Object { $_ } | Select-Object -Last 3) -join ' | '
-            [System.Windows.Forms.MessageBox]::Show($form, "Nao foi possivel clonar o repositorio.`n`n$why`n`nConfira o endereco e a chave SSH em Configuracoes (engrenagem) > Repositorio Git.", "Publicar", "OK", "Error") | Out-Null
+            [System.Windows.Forms.MessageBox]::Show($form, "Não foi possível clonar o repositório.`n`n$why`n`nConfira o endereço e a chave SSH em Configurações (engrenagem) > Repositório Git.", "Publicar", "OK", "Error") | Out-Null
             return $null
         }
     }
     $fb = New-Object System.Windows.Forms.FolderBrowserDialog
-    $fb.Description = "Selecione a pasta do repositorio local do AZTools (a que contem a pasta .git)"
+    $fb.Description = "Selecione a pasta do repositório local do AZTools (a que contem a pasta .git)"
     if ($fb.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
-    if (-not (Test-Path -LiteralPath (Join-Path $fb.SelectedPath ".git"))) { [System.Windows.Forms.MessageBox]::Show($form, "Essa pasta nao e um repositorio git (sem .git).", "Publicar", "OK", "Warning") | Out-Null; return $null }
+    if (-not (Test-Path -LiteralPath (Join-Path $fb.SelectedPath ".git"))) { [System.Windows.Forms.MessageBox]::Show($form, "Essa pasta não é um repositório git (sem .git).", "Publicar", "OK", "Warning") | Out-Null; return $null }
     $script:settings.RepoPath = $fb.SelectedPath; [void](Save-AZSettings)
     return $fb.SelectedPath
 }
@@ -692,15 +710,15 @@ function Invoke-AZLogin {
     $pub = @($script:sharedConfig.Admins | Where-Object { $_ })
     $admins = @($pub) + @($script:sharedDraft.Admins | Where-Object { $a = $_; $a -and -not (@($pub | Where-Object { $_.User -ieq $a.User }).Count -gt 0) })
     if ($admins.Count -eq 0) {
-        $r = Show-AZCredentialDialog -Title "Criar administrador inicial" -Mode Create -Hint "Nenhum administrador cadastrado. Crie o primeiro; ele fica salvo neste PC e, ao PUBLICAR, vai para o repositorio git e vale para todos."
+        $r = Show-AZCredentialDialog -Title "Criar administrador inicial" -Mode Create -Hint "Nenhum administrador cadastrado. Crie o primeiro; ele fica salvo neste PC e, ao PUBLICAR, vai para o repositório git e vale para todos."
         if (-not $r) { return }
         $d = Get-AZDraft
         $d.Admins = @(@($d.Admins) + (New-AZPasswordRecord $r.User $r.Password))
         $script:session = @{ Role = 'Admin'; User = $r.User }
         Save-AZDraft
         Update-AZAccessUi; Refresh-AZSoftwareList
-        Update-Status "Administrador '$($r.User)' criado e salvo neste PC (ainda nao publicado no git)."
-        if (Confirm-Action "Administrador '$($r.User)' criado e salvo neste computador.`n`nPara que ele valha para todos (e o AZTools nao peca para criar de novo em outras maquinas), precisa ser PUBLICADO no repositorio git agora.`n`nPublicar agora?") { Publish-AZSharedConfig }
+        Update-Status "Administrador '$($r.User)' criado e salvo neste PC (ainda não publicado no git)."
+        if (Confirm-Action "Administrador '$($r.User)' criado e salvo neste computador.`n`nPara que ele valha para todos (e o AZTools não peca para criar de novo em outras máquinas), precisa ser PUBLICADO no repositório git agora.`n`nPublicar agora?") { Publish-AZSharedConfig }
         return
     }
     $r = Show-AZCredentialDialog -Title "Entrar como administrador" -Mode Login
@@ -714,22 +732,22 @@ function Invoke-AZLogin {
         $script:session = @{ Role = 'Admin'; User = "$($rec.User)" }
         Update-AZAccessUi; Refresh-AZSoftwareList
         Update-Status "Login realizado: perfil Administrador ($($rec.User))."
-        if ($script:sharedDraft -and (Test-Path -LiteralPath $script:sharedDraftFile)) { Update-Status "AVISO: ha alteracoes compartilhadas NAO publicadas neste PC (menu Admin > Administracao > Publicar)." }
+        if ($script:sharedDraft -and (Test-Path -LiteralPath $script:sharedDraftFile)) { Update-Status "AVISO: há alterações compartilhadas NÃO publicadas neste PC (menu Admin > Administração > Publicar)." }
         Play-AZSound "Success"
     } else {
         $script:loginFails++
         if ($script:loginFails -ge 5) { $script:loginLockUntil = [datetime]::Now.AddSeconds(60); $script:loginFails = 0 }
-        Update-Status "AVISO: usuario ou senha invalidos."
-        [System.Windows.Forms.MessageBox]::Show($form, "Usuario ou senha invalidos.", "Login", "OK", "Warning") | Out-Null
+        Update-Status "AVISO: usuário ou senha inválidos."
+        [System.Windows.Forms.MessageBox]::Show($form, "Usuário ou senha inválidos.", "Login", "OK", "Warning") | Out-Null
     }
 }
 
 function Invoke-AZLogout {
     # O rascunho nao publicado continua salvo em disco; so deixa de ser exibido para quem nao e admin
     $pending = [bool]($script:sharedDraft -and (Test-Path -LiteralPath $script:sharedDraftFile))
-    $script:session = @{ Role = 'Usuario'; User = '' }
+    $script:session = @{ Role = 'Usuário'; User = '' }
     Update-AZAccessUi; Refresh-AZSoftwareList
-    Update-Status "Sessao encerrada: perfil Usuario.$(if ($pending) { ' Alteracoes nao publicadas continuam salvas neste PC.' })"
+    Update-Status "Sessão encerrada: perfil Usuário.$(if ($pending) { ' Alteracoes nao publicadas continuam salvas neste PC.' })"
 }
 
 function Publish-AZSharedConfig {
@@ -738,7 +756,7 @@ function Publish-AZSharedConfig {
     if (@($d.Admins).Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Cadastre pelo menos um administrador antes de publicar.", "Publicar", "OK", "Warning") | Out-Null; return }
     $branch = "$($script:settings.GitBranch)".Trim(); if (-not $branch) { $branch = 'main' }
     $remote = "$($script:settings.GitRemoteUrl)".Trim()
-    if (-not (Confirm-Action "Publicar a configuracao compartilhada no repositorio?`n`nRepositorio: $(if ($remote) { $remote } else { '(pasta local configurada)' })`nBranch: $branch`n`nSera feito: pull, commit e push de shared-config.json e shared-config.json.sha256.`n(Endereco, chave e branch ficam em Configuracoes > Repositorio Git.)")) { return }
+    if (-not (Confirm-Action "Publicar a configuração compartilhada no repositório?`n`nRepositorio: $(if ($remote) { $remote } else { '(pasta local configurada)' })`nBranch: $branch`n`nSera feito: pull, commit e push de shared-config.json e shared-config.json.sha256.`n(Endereço, chave e branch ficam em Configurações > Repositório Git.)")) { return }
 
     Save-AZDraft   # garante que nada se perde se o git falhar
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
@@ -751,7 +769,7 @@ function Publish-AZSharedConfig {
         $pull = Invoke-AZGit -Arguments @('pull', '--ff-only', 'origin', $branch) -RepoDir $repo -TimeoutSec 120
         if ($pull.ExitCode -ne 0) {
             $why = (@($pull.ErrLines) + @($pull.Lines) | Where-Object { $_ } | Select-Object -Last 4) -join "`n"
-            throw "git pull falhou (codigo $($pull.ExitCode)):`n$why"
+            throw "git pull falhou (código $($pull.ExitCode)):`n$why"
         }
 
         # 1b) se o remoto ja tem exatamente esta configuracao, nao gera commit so por causa da data
@@ -762,8 +780,8 @@ function Publish-AZSharedConfig {
             if ($ex -and (Get-AZSharedFingerprint $ex) -eq (Get-AZSharedFingerprint $d)) {
                 [void](Set-AZSharedFromText $existingText $true)
                 Clear-AZDraft; Refresh-AZSoftwareList
-                Update-Status "O repositorio ja tem exatamente esta configuracao: nada a publicar."
-                [System.Windows.Forms.MessageBox]::Show($form, "O repositorio ja esta atualizado com esta configuracao. Nada novo para publicar.", "Publicar", "OK", "Information") | Out-Null
+                Update-Status "O repositório já tem exatamente esta configuração: nada a publicar."
+                [System.Windows.Forms.MessageBox]::Show($form, "O repositório já está atualizado com esta configuração. Nada novo para publicar.", "Publicar", "OK", "Information") | Out-Null
                 return
             }
         }
@@ -781,23 +799,23 @@ function Publish-AZSharedConfig {
         if ($add.ExitCode -ne 0) { throw "git add falhou: $((@($add.ErrLines) | Select-Object -First 2) -join ' ')" }
         $st = Invoke-AZGit -Arguments @('status', '--porcelain', '--', 'shared-config.json', 'shared-config.json.sha256') -RepoDir $repo
         if (@($st.Lines | Where-Object { $_ }).Count -gt 0) {
-            $c = Invoke-AZGit -Arguments @('commit', '-m', "Atualiza configuracao compartilhada do AZTools ($($script:session.User))", '--', 'shared-config.json', 'shared-config.json.sha256') -RepoDir $repo
+            $c = Invoke-AZGit -Arguments @('commit', '-m', "Atualiza configuração compartilhada do AZTools ($($script:session.User))", '--', 'shared-config.json', 'shared-config.json.sha256') -RepoDir $repo
             if ($c.ExitCode -ne 0) { throw "git commit falhou:`n$((@($c.ErrLines) + @($c.Lines) | Where-Object { $_ } | Select-Object -Last 3) -join "`n")" }
             Update-Status "   git: commit criado."
-        } else { Update-Status "   git: nada novo para commitar (o repositorio ja tem esta configuracao)." }
+        } else { Update-Status "   git: nada novo para commitar (o repositório já tem esta configuração)." }
         $p = Invoke-AZGit -Arguments @('push', 'origin', "HEAD:refs/heads/$branch") -RepoDir $repo -TimeoutSec 120
         foreach ($l in @($p.ErrLines) + @($p.Lines)) { if ($l) { Update-Status "   git: $l" } }
-        if ($p.ExitCode -ne 0) { throw "git push falhou (codigo $($p.ExitCode)):`n$((@($p.ErrLines) | Where-Object { $_ } | Select-Object -Last 4) -join "`n")" }
+        if ($p.ExitCode -ne 0) { throw "git push falhou (código $($p.ExitCode)):`n$((@($p.ErrLines) | Where-Object { $_ } | Select-Object -Last 4) -join "`n")" }
 
         # 4) pronto: o publicado passa a ser a configuracao efetiva e o rascunho some
         [void](Set-AZSharedFromText $json $true)
         Clear-AZDraft
         Refresh-AZSoftwareList
-        Update-Status "Configuracao compartilhada PUBLICADA no git. Os demais usuarios recebem ao abrir o AZTools."
-        [System.Windows.Forms.MessageBox]::Show($form, "Configuracao publicada com sucesso no repositorio (branch $branch).`n`nOs demais usuarios recebem ao abrir o AZTools (o GitHub pode levar alguns minutos para refletir).", "Publicar", "OK", "Information") | Out-Null
+        Update-Status "Configuração compartilhada PUBLICADA no git. Os demais usuários recebem ao abrir o AZTools."
+        [System.Windows.Forms.MessageBox]::Show($form, "Configuração publicada com sucesso no repositório (branch $branch).`n`nOs demais usuários recebem ao abrir o AZTools (o GitHub pode levar alguns minutos para refletir).", "Publicar", "OK", "Information") | Out-Null
     } catch {
         Update-Status "ERRO ao publicar: $($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show($form, "Nao foi possivel publicar no git.`n`n$($_.Exception.Message)`n`nNada foi perdido: o rascunho (admins e itens) continua salvo neste PC.`nConfira endereco, chave SSH e branch em Configuracoes (engrenagem) > Repositorio Git.", "Publicar", "OK", "Error") | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($form, "Não foi possível publicar no git.`n`n$($_.Exception.Message)`n`nNada foi perdido: o rascunho (admins e itens) continua salvo neste PC.`nConfira endereço, chave SSH e branch em Configurações (engrenagem) > Repositório Git.", "Publicar", "OK", "Error") | Out-Null
     } finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
 }
 
@@ -805,7 +823,7 @@ function Show-AZAdmin {
     if (-not (Test-AZIsAdmin)) { return }
     [void](Get-AZDraft)
     $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = "Administracao (configuracao compartilhada)"; $dlg.Size = New-Object System.Drawing.Size(640, 560)
+    $dlg.Text = "Administração (configuração compartilhada)"; $dlg.Size = New-Object System.Drawing.Size(640, 560)
     $dlg.StartPosition = "CenterParent"; $dlg.FormBorderStyle = "FixedDialog"; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false; $dlg.TopMost = $true
     $ui = @{ Dialog = $dlg }; $script:admUi = $ui
 
@@ -816,7 +834,7 @@ function Show-AZAdmin {
     $g1.Controls.AddRange(@($ui.List, $bAdd, $bDel))
 
     $g2 = New-Object System.Windows.Forms.GroupBox; $g2.Text = "Regras"; $g2.Location = New-Object System.Drawing.Point(10, 230); $g2.Size = New-Object System.Drawing.Size(605, 60)
-    $ui.Allow = New-Object System.Windows.Forms.CheckBox; $ui.Allow.Text = "Permitir que usuarios (sem admin) adicionem/removam seus proprios softwares e links"; $ui.Allow.Location = New-Object System.Drawing.Point(15, 24); $ui.Allow.Width = 575
+    $ui.Allow = New-Object System.Windows.Forms.CheckBox; $ui.Allow.Text = "Permitir que usuários (sem admin) adicionem/removam seus proprios softwares e links"; $ui.Allow.Location = New-Object System.Drawing.Point(15, 24); $ui.Allow.Width = 575
     $g2.Controls.Add($ui.Allow)
 
     $g3 = New-Object System.Windows.Forms.GroupBox; $g3.Text = "Administradores"; $g3.Location = New-Object System.Drawing.Point(10, 297); $g3.Size = New-Object System.Drawing.Size(605, 140)
@@ -840,8 +858,8 @@ function Show-AZAdmin {
         $u.List.EndUpdate()
         $u.Admins.Items.Clear(); foreach ($a in @($d.Admins)) { [void]$u.Admins.Items.Add("$($a.User)") }
         $u.Allow.Checked = [bool]$d.Policy.AllowUserCustomApps
-        $pend = if (Test-Path -LiteralPath $script:sharedDraftFile) { "HA ALTERACOES NAO PUBLICADAS (salvas neste PC). " } else { "" }
-        $u.Info.Text = "$($pend)Publicar faz pull + commit + push de shared-config.json no repositorio: $(if ($script:settings.GitRemoteUrl) { $script:settings.GitRemoteUrl } else { '(defina em Configuracoes)' }), branch $(if ($script:settings.GitBranch) { $script:settings.GitBranch } else { 'main' }). Endereco, chave SSH e pasta local: Configuracoes > Repositorio Git."
+        $pend = if (Test-Path -LiteralPath $script:sharedDraftFile) { "HÁ ALTERAÇÕES NÃO PUBLICADAS (salvas neste PC). " } else { "" }
+        $u.Info.Text = "$($pend)Publicar faz pull + commit + push de shared-config.json no repositório: $(if ($script:settings.GitRemoteUrl) { $script:settings.GitRemoteUrl } else { '(defina em Configuracoes)' }), branch $(if ($script:settings.GitBranch) { $script:settings.GitBranch } else { 'main' }). Endereço, chave SSH e pasta local: Configurações > Repositório Git."
     }
     $ui.Allow.Add_CheckedChanged({ (Get-AZDraft).Policy.AllowUserCustomApps = $script:admUi.Allow.Checked; Save-AZDraft; Update-AZAccessUi })
     $bAdd.Add_Click({ Show-AZAddSoftware -ForceShared; & $script:admRefresh })
@@ -849,7 +867,7 @@ function Show-AZAdmin {
         $u = $script:admUi
         if ($u.List.SelectedItems.Count -eq 0) { return }
         $name = $u.List.SelectedItems[0].Text
-        if (-not (Confirm-Action "Remover '$name' dos itens compartilhados?`n(Vale para todos apos publicar. Nao desinstala nada.)")) { return }
+        if (-not (Confirm-Action "Remover '$name' dos itens compartilhados?`n(Vale para todos após publicar. Não desinstala nada.)")) { return }
         $d = Get-AZDraft; $d.SharedApps = @(@($d.SharedApps) | Where-Object { $_.Name -ne $name })
         Refresh-AZSoftwareList; & $script:admRefresh
     })
@@ -857,7 +875,7 @@ function Show-AZAdmin {
         $r = Show-AZCredentialDialog -Title "Novo administrador" -Mode Create
         if (-not $r) { return }
         $d = Get-AZDraft
-        if (@($d.Admins | Where-Object { $_.User -ieq $r.User }).Count -gt 0) { [System.Windows.Forms.MessageBox]::Show($script:admUi.Dialog, "Esse usuario ja existe.", "Admin", "OK", "Warning") | Out-Null; return }
+        if (@($d.Admins | Where-Object { $_.User -ieq $r.User }).Count -gt 0) { [System.Windows.Forms.MessageBox]::Show($script:admUi.Dialog, "Esse usuário já existe.", "Admin", "OK", "Warning") | Out-Null; return }
         $d.Admins = @(@($d.Admins) + (New-AZPasswordRecord $r.User $r.Password)); & $script:admRefresh
     })
     $bPwd.Add_Click({
@@ -871,7 +889,7 @@ function Show-AZAdmin {
         if (-not $sel) { return }
         $d = Get-AZDraft
         if (@($d.Admins).Count -le 1) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Deve restar pelo menos um administrador.", "Admin", "OK", "Warning") | Out-Null; return }
-        if ($sel -ieq $script:session.User) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Voce nao pode remover o proprio usuario logado.", "Admin", "OK", "Warning") | Out-Null; return }
+        if ($sel -ieq $script:session.User) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Você não pode remover o próprio usuário logado.", "Admin", "OK", "Warning") | Out-Null; return }
         if (-not (Confirm-Action "Remover o administrador '$sel'?")) { return }
         $d.Admins = @(@($d.Admins) | Where-Object { $_.User -ine $sel }); & $script:admRefresh
     })
@@ -962,11 +980,11 @@ function Start-Execution {
         $tabs = if ($AllTabs) { $tabControl.TabPages } else { @($tabControl.SelectedTab) }
         foreach ($tab in $tabs) {
             switch ($tab.Text) {
-                "Sistema e Manutencao" {
+                "Sistema e Manutenção" {
                     $systemCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $systemTasks[$_] }) | Out-Null }
                     $maintenanceCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $maintenanceTasks[$_] }) | Out-Null }
                 }
-                "(BETA) Recursos do Windows" {
+                "Recursos do Windows (Beta)" {
                     foreach ($item in $windowsFeaturesListView.CheckedItems) {
                         $featureName = $item.Text 
                         $currentStatus = $item.SubItems[1].Text
@@ -989,7 +1007,7 @@ function Start-Execution {
                         }
                     }
                 }
-                "(BETA) Personalizacao" {
+                "Personalização (Beta)" {
                     $personalizationCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $personalizationTasks[$_] }) | Out-Null }
                 }
                 "Softwares" {
@@ -1001,7 +1019,7 @@ function Start-Execution {
                         elseif ($shortcutTasks.Keys -contains $taskName) { $tasksToProcess.Add(@{ Name = $taskName; Definition = $shortcutTasks[$taskName] }) | Out-Null }
                     }
                 }
-                "Otimizacao e Bloatware" {
+                "Otimização e Bloatware" {
                     $debloatCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $debloatTasks[$_] }) | Out-Null }
                 }
                 "Endpoint Security" {
@@ -1043,20 +1061,20 @@ function Start-Execution {
                 $script:interactiveFailed = $true
                 Set-AZProgress (100.0 * ($iIdx + 1) / $script:progTotalAll) "Falha em: $($task.Name)" $true
                 if ($stopOnFail) {
-                    Update-Status "Execucao interrompida por falha em tarefa interativa."
+                    Update-Status "Execução interrompida por falha em tarefa interativa."
                     Play-AZSound "Error"
                     return
                 }
             }
             $iIdx++
-            Set-AZProgress (100.0 * $iIdx / $script:progTotalAll) "Tarefa $iIdx de $($script:progTotalAll) concluida"
+            Set-AZProgress (100.0 * $iIdx / $script:progTotalAll) "Tarefa $iIdx de $($script:progTotalAll) concluída"
         }
     }
 
     # --- ETAPA 4: Executar tarefas de fundo ---
     if ($backgroundTasksToRun.Count -eq 0) {
-        Set-AZProgress 100 $(if ($script:interactiveFailed) { "Concluido com falhas" } else { "Concluido" }) $script:interactiveFailed
-        Update-Status "Processo concluido."
+        Set-AZProgress 100 $(if ($script:interactiveFailed) { "Concluído com falhas" } else { "Concluído" }) $script:interactiveFailed
+        Update-Status "Processo concluído."
         Play-AZSound $(if ($script:interactiveFailed) { "Error" } else { "Success" })
         $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $true } })
         return
@@ -1066,7 +1084,7 @@ function Start-Execution {
     $script:progSpan = 100.0 * $backgroundTasksToRun.Count / $script:progTotalAll
     $script:progBgTotal = $backgroundTasksToRun.Count; $script:progIdx = 0; $script:progSub = 0; $script:progName = ""
     Set-AZProgress $script:progBase "Iniciando tarefas em segundo plano..."
-    Update-Status "Iniciando a execucao de $($backgroundTasksToRun.Count) tarefa(s) em segundo plano..."
+    Update-Status "Iniciando a execução de $($backgroundTasksToRun.Count) tarefa(s) em segundo plano..."
     
     $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $false } })
     $form.Refresh()
@@ -1100,6 +1118,7 @@ function Start-Execution {
     $sb = {
         param($tasks, $functions, $stopOnFailFlag)
         foreach ($funcName in $functions.Keys) { Set-Item -Path "Function:\$funcName" -Value $functions[$funcName] }
+        $ProgressPreference = 'SilentlyContinue'; $ConfirmPreference = 'None'
         function Update-Status($message) { Write-Output "LOG:$message" }
         
         $script:taskResults = [ordered]@{}
@@ -1117,7 +1136,7 @@ function Start-Execution {
                 $errorMessage = "ERRO FATAL NA TAREFA '$($task.Name)': $($_.Exception.ToString())"
                 Write-Output "LOG:$errorMessage"
                 if ($stopOnFailFlag) {
-                    Write-Output "LOG:--- Execucao interrompida devido a opcao 'Parar na primeira falha' ---"
+                    Write-Output "LOG:--- Execução interrompida devido a opção 'Parar na primeira falha' ---"
                     break
                 }
             }
@@ -1133,8 +1152,8 @@ function Start-Execution {
     $script:progressTimer.Start()
 }          
 function Clean-OrphanedRegistryEntries {
-    Run-Task "Limpeza de Desinstaladores Orfaos do Registro" {
-        Update-Status "... Verificando Desinstaladores Orfaos no Registro do Windows..."
+    Run-Task "Limpeza de Desinstaladores Órfãos do Registro" {
+        Update-Status "... Verificando Desinstaladores Órfãos no Registro do Windows..."
         $orphansToDelete = [System.Collections.ArrayList]::new()
 
         # Logica que busca por entradas de desinstalacao cuja pasta de instalacao nao existe mais
@@ -1151,20 +1170,20 @@ function Clean-OrphanedRegistryEntries {
         }
 
         if ($orphansToDelete.Count -eq 0) {
-            Update-Status "... Nenhum Desinstalador Orfao encontrado no registro."
+            Update-Status "... Nenhum Desinstalador Órfão encontrado no registro."
             return
         }
 
-        Update-Status "--> Encontrados $($orphansToDelete.Count) desinstaladores orfaos. Iniciando limpeza automatica..."
+        Update-Status "--> Encontrados $($orphansToDelete.Count) desinstaladores órfãos. Iniciando limpeza automática..."
         foreach ($orphan in $orphansToDelete) {
             try {
-                Update-Status "--> Removendo registro orfao: $($orphan.Name)"
+                Update-Status "--> Removendo registro órfão: $($orphan.Name)"
                 Remove-Item -Path $orphan.Path -Recurse -Force -ErrorAction Stop
             } catch {
                 Update-Status "AVISO: Falha ao remover chave de registro para '$($orphan.Name)'."
             }
         }
-        Update-Status "... Limpeza de registros orfaos concluida."
+        Update-Status "... Limpeza de registros órfãos concluída."
     }
 }
 
@@ -1172,7 +1191,7 @@ function Start-ResetWebExperience {
     $atLeastOneActionSucceeded = $false
     $errors = [System.Collections.ArrayList]::new()
     
-    Update-Status "Iniciando redefinicao da Experiência de Pesquisa..."
+    Update-Status "Iniciando redefinição da Experiência de Pesquisa..."
 
     # --- ETAPA 0 (NOVA): Matar processos que bloqueiam o reset ---
     # Isso e crucial. Se o SearchHost estiver rodando, o Reset-AppxPackage falha.
@@ -1217,36 +1236,36 @@ function Start-ResetWebExperience {
                 }
             }
         } else {
-            Update-Status "Nenhum pacote Appx de pesquisa encontrado para resetar (Normal em algumas versoes do Win10/11)."
+            Update-Status "Nenhum pacote Appx de pesquisa encontrado para resetar (Normal em algumas versões do Win10/11)."
         }
     } catch {
-        $errMsg = "AVISO: Erro generico na busca por pacotes Appx. Erro: $($_.Exception.Message)"
+        $errMsg = "AVISO: Erro genérico na busca por pacotes Appx. Erro: $($_.Exception.Message)"
         Update-Status $errMsg
         $errors.Add($errMsg) | Out-Null
     }
 
     # --- ETAPA 2: Reconstruir o indice do Windows Search (WSearch) ---
-    Update-Status "Tentativa 2: Recriando banco de dados do indice (WSearch)..."
+    Update-Status "Tentativa 2: Recriando banco de dados do índice (WSearch)..."
     try {
         $service = Get-Service -Name "WSearch" -ErrorAction Stop
         if ($service.Status -ne 'Stopped') {
-            Update-Status "... Parando servico 'WSearch'"
+            Update-Status "... Parando serviço 'WSearch'"
             Stop-Service -Name "WSearch" -Force -ErrorAction Stop
         }
         
         # Local padrao do banco de dados do indice
         $indexPath = "$env:ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.edb"
         if (Test-Path $indexPath) {
-            Update-Status "... Removendo arquivo de indice corrompido/antigo (Windows.edb)"
+            Update-Status "... Removendo arquivo de índice corrompido/antigo (Windows.edb)"
             Remove-Item -Path $indexPath -Force -ErrorAction Stop
         }
         
-        Update-Status "... Reiniciando servico 'WSearch'"
+        Update-Status "... Reiniciando serviço 'WSearch'"
         Start-Service -Name "WSearch" -ErrorAction Stop
         $atLeastOneActionSucceeded = $true
-        Update-Status "--> indice recriado. O Windows comecara a reindexar em segundo plano."
+        Update-Status "--> índice recriado. O Windows comecara a reindexar em segundo plano."
     } catch {
-        $errMsg = "ERRO: Falha ao manipular servico WSearch. Erro: $($_.Exception.Message)"
+        $errMsg = "ERRO: Falha ao manipular serviço WSearch. Erro: $($_.Exception.Message)"
         Update-Status $errMsg
         $errors.Add($errMsg) | Out-Null
         # Tenta reiniciar o servico por garantia caso tenha ficado parado
@@ -1255,9 +1274,9 @@ function Start-ResetWebExperience {
 
     # --- Verificacao Final ---
     if (-not $atLeastOneActionSucceeded) {
-        throw "Falha total: Nao foi possivel resetar Appx nem o Servico de Busca."
+        throw "Falha total: Não foi possível resetar Appx nem o Serviço de Busca."
     }
     
-    Update-Status "Redefinicao de pesquisa concluida."
+    Update-Status "Redefinição de pesquisa concluída."
 }
 

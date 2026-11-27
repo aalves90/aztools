@@ -4,7 +4,7 @@
 # Todas as tarefas com Confirm-Action serao marcadas como Interativas.
 # =================================================================================================
 $systemTasks = [ordered]@{
-    "Validar/Alterar Nome da Maquina"          = @{ Action = { Handle-Hostname }; Interactive = $true }
+    "Validar/Alterar Nome da Máquina"          = @{ Action = { Handle-Hostname }; Interactive = $true }
     "Ativar o Windows (Precisa da Chave)"                         = @{ Action = { Activate-Windows }; Interactive = $true }
     "Instalar Gerenciador de Pacotes Chocolatey" = { Install-Chocolatey }
     "Instalar Microsoft Visual C++ Runtimes"   = { Install-VCRedist }
@@ -12,19 +12,19 @@ $systemTasks = [ordered]@{
     "Instalar .NET Framework 3.5"              = { Install-DotNetFX35 }
     "Instalar .NET Framework 4.8"              = { Install-DotNetFX48 }
     "Instalar DirectX"                         = { Install-DirectX }
-    "Travar Windows na versao 25H2 (impede atualizar para versoes mais novas)" = { Set-TargetReleaseVersion }
-    "Validar integracao com Active Directory / Entra ID (resultado no log)" = { Test-DirectoryIntegration }
-    "Diagnosticar versao do Windows e travas de atualizacao (resultado no log)" = { Show-WindowsUpdateStatus }
-    "Liberar versao do Windows (remove trava 25H2, adiamentos e pausas)" = @{ Action = { Remove-WindowsUpdateVersionLock }; Interactive = $true }
-    "Atualizar para a ULTIMA versao do Windows 11 (forcar - Assistente da Microsoft)" = @{ Action = { Install-LatestWindowsFeatureUpdate }; Interactive = $true }
-    "Forcar Todas as Atualizacoes do Windows (Vai pedir para reiniciar)"  = { Force-WindowsUpdates }
+    "Travar Windows na versão 25H2 (impede atualizar para versões mais novas)" = { Set-TargetReleaseVersion }
+    "Validar integração com Active Directory / Entra ID (resultado no log)" = { Test-DirectoryIntegration }
+    "Diagnosticar versão do Windows e travas de atualização (resultado no log)" = { Show-WindowsUpdateStatus }
+    "Liberar versão do Windows (remove trava 25H2, adiamentos e pausas)" = @{ Action = { Remove-WindowsUpdateVersionLock }; Interactive = $true }
+    "Atualizar para a ÚLTIMA versão do Windows 11 (forçar - Assistente da Microsoft)" = @{ Action = { Install-LatestWindowsFeatureUpdate }; Interactive = $true }
+    "Forçar Todas as Atualizações do Windows (Vai pedir para reiniciar)"  = { Force-WindowsUpdates }
     "Resumo do Sistema (Modelo, Serial, Windows, RAM, Disco, Uptime)" = { Show-SystemSummary }
-    "Exportar Inventario de Softwares (CSV na Area de Trabalho)"      = { Export-SoftwareInventory }
+    "Exportar Inventário de Softwares (CSV na Área de Trabalho)"      = { Export-SoftwareInventory }
 }
 
 $personalizationTasks = [ordered]@{
     "Configurar Tema e Barra de Tarefas"       = { Configure-System-ThemeAndTaskbar }
-    "Configurar Wallpaper do Windows (com Selecao)" = @{ Action = { Configure-System-Wallpaper }; Interactive = $true }
+    "Configurar Wallpaper do Windows (com Seleção)" = @{ Action = { Configure-System-Wallpaper }; Interactive = $true }
     "Instalar Fundos do Microsoft Teams"  = @{ Action = { Configure-Teams-Backgrounds }; Interactive = $true }
 }
 
@@ -33,21 +33,21 @@ $debloatTasks = [ordered]@{
     "Ajustar para Melhor Desempenho"           = @{ Action = { Adjust-For-Performance }; Interactive = $true }
     "Limpar Prefetch do Windows"               = @{ Action = { Clean-Prefetch }; Interactive = $true }
     "Esvaziar Lixeira"                         = @{ Action = { Empty-RecycleBin }; Interactive = $true }
-    "Executar Limpeza de Disco Avancada (Demorado)"       = @{ Action = { Disk-Cleanup }; Interactive = $true }
-    "Limpar Arquivos Temporarios de Instalacao (Demorado)" = @{ Action = { Clean-TempFiles }; Interactive = $true }
+    "Executar Limpeza de Disco Avançada (Demorado)"       = @{ Action = { Disk-Cleanup }; Interactive = $true }
+    "Limpar Arquivos Temporários de Instalação (Demorado)" = @{ Action = { Clean-TempFiles }; Interactive = $true }
 }
 
 $maintenanceTasks = [ordered]@{
     "Verificar Integridade do Sistema (SFC)"       = { Run-SFC-Scan }
     "Reparar Imagem do Windows (DISM)"             = { Run-DISM-Repair }
-    "Verificar Disco (Chkdsk - requer reinicializacao)" = @{ Action = { Run-Chkdsk }; Interactive = $true }
+    "Verificar Disco (Chkdsk - requer reinicialização)" = @{ Action = { Run-Chkdsk }; Interactive = $true }
     "Limpar Cache de DNS"                          = { Flush-DNS-Cache }
-    "Redefinir Catalogo Winsock (requer reinicializacao)" = { Reset-Winsock }
+    "Redefinir Catálogo Winsock (requer reinicialização)" = { Reset-Winsock }
 	"Redefinir Pesquisa do Windows (WebExperience) - Quando menu iniciar estiver lento" = { Start-ResetWebExperience } 
-    "Manutencao OneDrive"                          = @{ Action = { Validate-And-Repair-OneDrive }; Interactive = $true }
-    "Verificar Novas Versoes de Apps (Chocolatey)" = { Report-ChocoUpdates }
+    "Manutenção OneDrive"                          = @{ Action = { Validate-And-Repair-OneDrive }; Interactive = $true }
+    "Verificar Novas Versões de Apps (Chocolatey)" = { Report-ChocoUpdates }
     "Atualizar Todos os Apps (Chocolatey - choco upgrade all)" = { Update-AllChocoApps }
-    "Limpar Fila de Impressao (Reinicia o Spooler)" = @{ Action = { Clear-PrintQueue }; Interactive = $true }
+    "Limpar Fila de Impressão (Reinicia o Spooler)" = @{ Action = { Clear-PrintQueue }; Interactive = $true }
     "Limpar Cache da Microsoft Store (wsreset)"    = { Reset-StoreCache }
 }
 
@@ -57,14 +57,14 @@ Merge-AZCustomApps
 Build-AppTasks
 
 $endpointSecurityTasks = [ordered]@{
-    "Instalar Trend Micro (Subscricao NFR)" = { Install-TrendMicroAgent -SubscriptionType "NFR" -ActivationUrl "https://wfbs-svc-nabu.trendmicro.com/scansource_br:f80e424527c74decad12f7d4f519d706/download/pt/view/activation_mgclink?id=la8EQHxcCAR-qQ2yx9sL6wZQpAVk-iRH6T9w5U1zRDGn13cJ3T-PisiQ74SfuUBUYegl6tmbSzq25eoUyFljyJi9vNiPYLzKPT_r-JQvLFSV7ZundxYfo8PTuN8e_vgne9ZyQHNJZEwAuBEnvpczbw%3D%3D&store=1&pscd=scd6GSqa" }
-    "Instalar Trend Micro (Subscricao Paga)" = { Install-TrendMicroAgent -SubscriptionType "Paga" -ActivationUrl "https://wfbs-svc-nabu.trendmicro.com/scansource_br:f80e424527c74decad12f7d4f519d706/download/en/view/activation_mgclink?id=c_PkZgH9vGVgXwp4nTZjNxJY8zsDLWE7eI8Z1sxW3282gCYv7DtA0WUrTcF8c6SDZV2aACx-Y0C4aHBbLJp4IssPsmadDKR42iBZKqHWmGfxsVb0U7F234d8D50LOwUPwNjqOk_SFeDWXv6xZUh3SQ%3D%3D&store=1&pscd=wzjvpzqa" }
+    "Instalar Trend Micro (Subscrição NFR)" = { Install-TrendMicroAgent -SubscriptionType "NFR" -ActivationUrl "https://wfbs-svc-nabu.trendmicro.com/scansource_br:f80e424527c74decad12f7d4f519d706/download/pt/view/activation_mgclink?id=la8EQHxcCAR-qQ2yx9sL6wZQpAVk-iRH6T9w5U1zRDGn13cJ3T-PisiQ74SfuUBUYegl6tmbSzq25eoUyFljyJi9vNiPYLzKPT_r-JQvLFSV7ZundxYfo8PTuN8e_vgne9ZyQHNJZEwAuBEnvpczbw%3D%3D&store=1&pscd=scd6GSqa" }
+    "Instalar Trend Micro (Subscrição Paga)" = { Install-TrendMicroAgent -SubscriptionType "Paga" -ActivationUrl "https://wfbs-svc-nabu.trendmicro.com/scansource_br:f80e424527c74decad12f7d4f519d706/download/en/view/activation_mgclink?id=c_PkZgH9vGVgXwp4nTZjNxJY8zsDLWE7eI8Z1sxW3282gCYv7DtA0WUrTcF8c6SDZV2aACx-Y0C4aHBbLJp4IssPsmadDKR42iBZKqHWmGfxsVb0U7F234d8D50LOwUPwNjqOk_SFeDWXv6xZUh3SQ%3D%3D&store=1&pscd=wzjvpzqa" }
 }
 
 # --- Botao "Executar" por item (lista) e icone de execucao (arvore de softwares) ---
 function Invoke-AZRunSingle([string]$Name, $Definition) {
-    if (-not $Definition) { Update-Status "AVISO: tarefa '$Name' nao encontrada."; return }
-    if ($script:executionJob -and $script:executionJob.State -eq 'Running') { Update-Status "AVISO: ja existe uma execucao em andamento. Aguarde terminar."; return }
+    if (-not $Definition) { Update-Status "AVISO: tarefa '$Name' não encontrada."; return }
+    if ($script:executionJob -and $script:executionJob.State -eq 'Running') { Update-Status "AVISO: já existe uma execução em andamento. Aguarde terminar."; return }
     if (-not (Confirm-Action "Executar agora este item?`n`n$Name" "Executar item")) { return }
     $tasks = [System.Collections.ArrayList]::new()
     [void]$tasks.Add(@{ Name = $Name; Definition = $Definition })
@@ -140,13 +140,13 @@ Add-ListViewColumns $bloatwarePanel.Control @("(#)", "Nome", "Status")
 
 # --- Evento do botao de MANUTENCAO COMPLETA (Choco + Registro) ---
 $cleanChocoCacheButton.Add_Click({
-    if (-not (Confirm-Action "Isso ira executar uma MANUTENCAO COMPLETA:`n`n1. Limpar registros orfaos do Windows.`n2. Atualizar o Choco e limpar seus caches.`n3. Forcar sincronia do Choco com o Windows.`n`nEste e o 'botao do panico' para resolver problemas de instalacao. Deseja continuar?")) { return }
+    if (-not (Confirm-Action "Isso ira executar uma MANUTENÇÃO COMPLETA:`n`n1. Limpar registros órfãos do Windows.`n2. Atualizar o Choco e limpar seus caches.`n3. Forçar sincronia do Choco com o Windows.`n`nEste e o 'botão do pânico' para resolver problemas de instalação. Deseja continuar?")) { return }
     
     # Executa a limpeza de registro primeiro, pois ela pode ser a causa dos problemas do Choco
     Clean-OrphanedRegistryEntries
 
     # Executa a manutencao completa do Chocolatey
-    Run-Task "Manutencao Completa do Chocolatey" {
+    Run-Task "Manutenção Completa do Chocolatey" {
         Ensure-ChocolateyIsInstalled | Out-Null
         $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
         
@@ -157,7 +157,7 @@ $cleanChocoCacheButton.Add_Click({
         $downloadsPath = Join-Path $env:ProgramData "chocolatey\downloads"
         if (Test-Path $downloadsPath) { Remove-Item -Path "$downloadsPath\*" -Recurse -Force -ErrorAction SilentlyContinue }
 
-        Update-Status "--> ETAPA 2/2: Iniciando Sincronizacao Forcada do Choco..."
+        Update-Status "--> ETAPA 2/2: Iniciando Sincronização Forcada do Choco..."
         Update-Status "... Obtendo lista de pacotes do Chocolatey..."
         $chocoPackages = & $chocoExe list --local-only --exact --limit-output -r | ForEach-Object { ($_.Split('|')[0]) }
         
@@ -173,24 +173,24 @@ $cleanChocoCacheButton.Add_Click({
             }
         }
         
-        Update-Status "... Comparando as listas para encontrar pacotes choco orfaos..."
+        Update-Status "... Comparando as listas para encontrar pacotes choco órfãos..."
         $orphanFound = $false
         foreach ($pkgName in $chocoPackages) {
             if ([string]::IsNullOrWhiteSpace($pkgName) -or $pkgName -eq 'chocolatey') { continue }
 			$match = $installedWindowsApps | Where-Object { $_ -match "\b$([regex]::Escape($pkgName))\b" }
             if (-not $match) {
                 $orphanFound = $true
-                Update-Status "AVISO: Pacote Choco orfao detectado: '$pkgName'."
-                Update-Status "--> Forcando desinstalacao para limpar o registro do Choco..."
+                Update-Status "AVISO: Pacote Choco órfão detectado: '$pkgName'."
+                Update-Status "--> Forçando desinstalação para limpar o registro do Choco..."
                 & $chocoExe uninstall $pkgName --force -y -r
             }
         }
 
         if (-not $orphanFound) {
-            Update-Status "... Nenhum pacote choco orfao encontrado. O Chocolatey esta sincronizado."
+            Update-Status "... Nenhum pacote choco órfão encontrado. O Chocolatey esta sincronizado."
         }
         
-        Update-Status "--> Manutencao concluida. Atualizando todas as listas no AZTools..."
+        Update-Status "--> Manutenção concluída. Atualizando todas as listas no AZTools..."
         Refresh-AppLists
     }
 })
@@ -205,50 +205,46 @@ $script:progressTimer.Add_Tick({
         return
     }
 
-    $messages = Receive-Job $script:executionJob
-    if ($messages) {
-        foreach ($msg in $messages) {
-            if ($msg -isnot [string]) { continue }
-            
-            if ($msg.StartsWith("TASKSTART:")) {
-                $ps = $msg.Split(":", 4)
-                $script:progIdx = [int]$ps[1]; $script:progBgTotal = [int]$ps[2]; $script:progName = $ps[3]; $script:progSub = 0
-                $script:progTaskSw = [System.Diagnostics.Stopwatch]::StartNew()
-                Update-AZJobProgress
-            }
-            elseif ($msg.StartsWith("PROGRESS:")) {
-                $parts = $msg.Split(":")
-                $percent = [int]$parts[1]; $taskName = $parts[2]
-                $script:progSub = 0
-                Set-AZProgress ($script:progBase + $script:progSpan * $percent / 100.0) "Tarefa $([math]::Round($percent * $script:progBgTotal / 100.0)) de $($script:progBgTotal) concluida: $taskName"
-                Update-Status "[$percent%] Executando: $taskName..."
-                if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) {
-                    $script:loadingOverlay.Controls[0].Text = "Executando: $taskName..."
-                }
-            }
-            elseif ($msg.StartsWith("LOG:")) {
-                $logText = $msg.Substring(4)
-                Update-Status $logText
-                # Tarefas que informam "[NN%] ..." movem a barra dentro da tarefa atual
-                if ($logText -match '^\[(\d{1,3})%\]') { $script:progSub = [math]::Min(100, [int]$Matches[1]); Update-AZJobProgress }
-            }
+    # Le o que o job produziu e enfileira; processa por um orcamento de ~70 ms por tick (a janela nunca fica presa em rajadas de log)
+    foreach ($m in @(Receive-Job $script:executionJob)) { if ($m -is [string]) { $script:jobMsgQueue.Enqueue($m) } }
+    $budget = [System.Diagnostics.Stopwatch]::StartNew()
+    $logBuf = New-Object System.Collections.Generic.List[string]
+    while ($script:jobMsgQueue.Count -gt 0 -and $budget.ElapsedMilliseconds -lt 70) {
+        $msg = $script:jobMsgQueue.Dequeue()
+        if ($msg.StartsWith("TASKSTART:")) {
+            $ps = $msg.Split(":", 4)
+            $script:progIdx = [int]$ps[1]; $script:progBgTotal = [int]$ps[2]; $script:progName = $ps[3]; $script:progSub = 0
+            $script:progTaskSw = [System.Diagnostics.Stopwatch]::StartNew()
+            Update-AZJobProgress
         }
+        elseif ($msg.StartsWith("PROGRESS:")) {
+            $parts = $msg.Split(":")
+            $percent = [int]$parts[1]; $taskName = $parts[2]
+            $script:progSub = 0
+            Set-AZProgress ($script:progBase + $script:progSpan * $percent / 100.0) "Tarefa $([math]::Round($percent * $script:progBgTotal / 100.0)) de $($script:progBgTotal) concluída: $taskName"
+            $logBuf.Add("[$percent%] Executando: $taskName...")
+            if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) { $script:loadingOverlay.Controls[0].Text = "Executando: $taskName..." }
+        }
+        elseif ($msg.StartsWith("LOG:")) {
+            $logText = $msg.Substring(4)
+            $logBuf.Add($logText)
+            # Tarefas que informam "[NN%] ..." movem a barra dentro da tarefa atual
+            if ($logText -match '^\[(\d{1,3})%\]') { $script:progSub = [math]::Min(100, [int]$Matches[1]) }
+        }
+        elseif ($msg.StartsWith("COMPLETE:")) { $script:jobComplete = ($msg.Split(":")[1] -eq 'True') }
+        elseif ($msg.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($msg.Split(":")[1] -eq 'True') }
     }
-
+    Add-AZLogBatch $logBuf.ToArray()
+    if ($script:progSub -gt 0 -and $logBuf.Count -gt 0) { Update-AZJobProgress }
     if ($script:executionJob -and $script:executionJob.State -eq 'Running' -and $script:progIdx -gt 0) { Update-AZJobProgress }   # mantem tempo/animacao vivos
 
-    if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped')) {
+    if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped') -and $script:jobMsgQueue.Count -eq 0) {
+        # (job acabou e a fila de mensagens foi toda mostrada)
+        foreach ($m in @(Receive-Job $script:executionJob)) { if ($m -is [string]) { if ($m.StartsWith("COMPLETE:")) { $script:jobComplete = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($m.Split(":")[1] -eq 'True') } } }
         $script:progressTimer.Stop()
-        $allFinalOutput = (Get-Job -Id $script:executionJob.Id).ChildJobs[0].Output
-        $finalMessage = $allFinalOutput | Where-Object { $_ -like "COMPLETE:*" } | Select-Object -Last 1
-        $anyTaskFailed = $false
-        if ($finalMessage -and ($finalMessage.ToString().Split(":")[1] -eq 'True')) {
-            $anyTaskFailed = $true
-        }
-        $rebootMessage = $allFinalOutput | Where-Object { $_ -like "REBOOT_REQUIRED:*" } | Select-Object -Last 1
-        if ($rebootMessage -and ($rebootMessage.ToString().Split(":")[1] -eq 'True')) {
-            $script:rebootRequired = $true
-        }
+        $anyTaskFailed = $script:jobComplete -or ($script:executionJob.State -eq 'Failed')
+        if ($script:jobReboot) { $script:rebootRequired = $true }
+        $script:jobComplete = $false; $script:jobReboot = $false
 
         if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) {
             $script:loadingOverlay.Close(); $script:loadingOverlay.Dispose()
@@ -264,20 +260,20 @@ $script:progressTimer.Add_Tick({
         $resetShutdownTimer.Invoke() # Reseta a contagem para 15:00
 #        $script:shutdownTimer.Start() # Retoma o timer
         
-        Set-AZProgress 100 $(if ($anyTaskFailed -or $script:interactiveFailed) { "Concluido com falhas" } else { "Concluido" }) ($anyTaskFailed -or $script:interactiveFailed)
+        Set-AZProgress 100 $(if ($anyTaskFailed -or $script:interactiveFailed) { "Concluído com falhas" } else { "Concluído" }) ($anyTaskFailed -or $script:interactiveFailed)
         if ($anyTaskFailed -or $script:interactiveFailed) {
-            Update-Status "Execucao concluida com uma ou mais falhas."
+            Update-Status "Execução concluída com uma ou mais falhas."
             Play-AZSound "Error"
         } else {
-            Update-Status "Execucao concluida com sucesso."
+            Update-Status "Execução concluída com sucesso."
             Play-AZSound "Success"
         }
 
         if ($script:dismRepairSuggested) {
-            [System.Windows.Forms.MessageBox]::Show("O Windows nao encontrou os arquivos para instalar/alterar um ou mais recursos.`n`nRecomenda-se executar 'Reparar Imagem do Windows (DISM)' e 'Verificar Integridade do Sistema (SFC)'.", "Sugestao de Reparo", "OK", "Information")
+            [System.Windows.Forms.MessageBox]::Show("O Windows não encontrou os arquivos para instalar/alterar um ou mais recursos.`n`nRecomenda-se executar 'Reparar Imagem do Windows (DISM)' e 'Verificar Integridade do Sistema (SFC)'.", "Sugestão de Reparo", "OK", "Information")
         }
         if ($script:rebootRequired) {
-            [System.Windows.Forms.MessageBox]::Show("Uma ou mais tarefas requerem que o computador seja reiniciado para aplicar as alteracoes.", "Reinicializacao Necessaria", "OK", "Warning")
+            [System.Windows.Forms.MessageBox]::Show("Uma ou mais tarefas requerem que o computador seja reiniciado para aplicar as alterações.", "Reinicialização Necessária", "OK", "Warning")
         }
 
         Remove-Job $script:executionJob -Force
@@ -469,21 +465,21 @@ $tabControl.Add_SelectedIndexChanged({
     $currentTabName = $tabControl.SelectedTab.Text
     
     # Controle dos botoes de execucao (Run Current)
-    $runnableTabs = @("Sistema e Manutencao", "(BETA) Recursos do Windows", "(BETA) Personalizacao", "Softwares", "Otimizacao e Bloatware", "Endpoint Security")
+    $runnableTabs = @("Sistema e Manutenção", "Recursos do Windows (Beta)", "Personalização (Beta)", "Softwares", "Otimização e Bloatware", "Endpoint Security")
     $runCurrentTabButton.Enabled = $currentTabName -in $runnableTabs
 
     # --- LÓGICA 1: Aba de Limpeza (Arquivos e Registro) ---
     # Os carregamentos abaixo usam try/finally: uma falha nao deixa mais o cursor preso em "aguarde"
     # e a aba pode ser analisada novamente (a flag so e marcada quando termina sem erro).
-    if ($currentTabName -in @("Limpeza de Arquivos e Registros","Otimizacao e Bloatware") -and -not $script:settings.AutoAnalyze -and -not $script:manualHintShown[$currentTabName]) {
+    if ($currentTabName -in @("Limpeza de Arquivos e Registros","Otimização e Bloatware") -and -not $script:settings.AutoAnalyze -and -not $script:manualHintShown[$currentTabName]) {
         # Analises pesadas so rodam quando o usuario pede (botao Analisar) ou com "Analisar abas automaticamente" ligado no Configurador
         $script:manualHintShown[$currentTabName] = $true
-        Update-Status "Aba pronta. Clique em 'Analisar' para escanear (a analise automatica pode ser ligada em Configuracoes)."
+        Update-Status "Aba pronta. Clique em 'Analisar' para escanear (a análise automática pode ser ligada em Configurações)."
     }
     if ($currentTabName -eq "Limpeza de Arquivos e Registros" -and $script:settings.AutoAnalyze -and (-not $script:cleanupTabHasBeenAnalyzed)) {
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         try {
-            Update-Status "Carregando analise de limpeza (Arquivos e Registro)..."
+            Update-Status "Carregando análise de limpeza (Arquivos e Registro)..."
             [System.Windows.Forms.Application]::DoEvents()
             Analyze-CleanableFiles   # Item 3 (Analise de Arquivos)
             Analyze-RegistryIssues   # Item 4 (Analise de Registro)
@@ -498,16 +494,14 @@ $tabControl.Add_SelectedIndexChanged({
         try {
             # Tudo em segundo plano: a aba abre na hora e as listas vao aparecendo (antes: janela travada)
             $script:softwaresTabHasBeenAnalyzed = $true
-            Update-Status "Carregando softwares e atualizacoes em segundo plano..."
-            $resetFlag = { $script:softwaresTabHasBeenAnalyzed = $false }   # falhou: tenta de novo ao reabrir a aba
-            Update-RegisteredAppsListAsync -OnDone { Populate-AppsTreeView } -OnError $resetFlag
-            Scan-OutdatedChocoAppsAsync   -OnDone { Populate-AppsTreeView } -OnError $resetFlag
+            Update-Status "Carregando softwares e atualizações em segundo plano..."
+            Initialize-AZSoftwareData
         } catch { Update-Status "ERRO ao carregar a aba de softwares: $($_.Exception.Message)" }
         finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
     }
 	
     # --- LÓGICA 3: Aba de Otimizacao (Bloatware) ---
-    elseif ($currentTabName -eq "Otimizacao e Bloatware" -and $script:settings.AutoAnalyze -and (-not $script:debloatTabHasBeenAnalyzed)) {
+    elseif ($currentTabName -eq "Otimização e Bloatware" -and $script:settings.AutoAnalyze -and (-not $script:debloatTabHasBeenAnalyzed)) {
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         try {
             Update-Status "Verificando aplicativos nativos (Bloatware)..."
@@ -586,8 +580,8 @@ $tabControl.Add_MouseMove($resetShutdownTimer)
 # ===================================================================================
 function Test-AZImageFile([string]$Path) {
     $ext = [System.IO.Path]::GetExtension($Path).ToLower()
-    if ($ext -notin @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.ico')) { throw "Formato nao suportado ($ext). Use PNG, JPG, BMP, GIF ou ICO." }
-    if ((Get-Item -LiteralPath $Path).Length -gt 5MB) { throw "Arquivo muito grande (maximo 5 MB)." }
+    if ($ext -notin @('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.ico')) { throw "Formato não suportado ($ext). Use PNG, JPG, BMP, GIF ou ICO." }
+    if ((Get-Item -LiteralPath $Path).Length -gt 5MB) { throw "Arquivo muito grande (máximo 5 MB)." }
     if ($ext -eq '.ico') { $t = New-Object System.Drawing.Icon($Path); $t.Dispose() }
     else { $img = [System.Drawing.Image]::FromFile($Path); $img.Dispose() }
 }
@@ -625,7 +619,7 @@ function Load-AZCfgUi {
     $ui.GitRead.Text = "$($w.SharedBaseUrl)"; $ui.GitRemote.Text = "$($w.GitRemoteUrl)"; $ui.GitBranch.Text = "$($w.GitBranch)"
     $ui.RepoPath.Text = "$($w.RepoPath)"; $ui.GitKey.Text = "$($w.GitSshKeyPath)"; $ui.GitName.Text = "$($w.GitAuthorName)"; $ui.GitMail.Text = "$($w.GitAuthorEmail)"
     $ui.GitResult.Text = ""
-    $ui.LayoutCombo.SelectedItem = $(if ($script:layoutModels.Contains("$($w.Layout)")) { "$($w.Layout)" } else { "Classico" })
+    $ui.LayoutCombo.SelectedItem = $(if ($script:layoutModels.Contains("$($w.Layout)")) { "$($w.Layout)" } else { "Clássico" })
     foreach ($evt in @('Open', 'Start', 'Success', 'Error')) {
         $row = $ui.Sounds[$evt]; $spec = "$($w["Sound$evt"])"
         if ($spec.StartsWith("System:")) { $row.Combo.SelectedItem = $spec.Substring(7); $row.Path.Text = "" }
@@ -653,11 +647,11 @@ function Save-AZCfgUi {
         $w.AlwaysOnTop = $ui.TopCheck.Checked
         # Repositorio Git / compartilhamento (valida antes de salvar)
         $gRead = $ui.GitRead.Text.Trim(); if ($gRead -and $gRead -notmatch '^https://\S+$') { throw "O endereco de leitura deve comecar com https:// (ou ficar vazio para usar o padrao)." }
-        $gRemote = $ui.GitRemote.Text.Trim(); if ($gRemote -and $gRemote -notmatch '^(git@[\w.\-]+:[\w.\-/]+|ssh://git@[\w.\-]+(:\d+)?/[\w.\-/]+|https://[\w.\-]+/[\w.\-/]+)$') { throw "Endereco do repositorio remoto invalido. Exemplo: git@github.com:usuario/repo.git" }
-        $gBranch = $ui.GitBranch.Text.Trim(); if (-not $gBranch) { $gBranch = 'main' }; if ($gBranch -notmatch '^[\w./\-]{1,60}$') { throw "Nome de branch invalido." }
-        $gRepo = $ui.RepoPath.Text.Trim(); if ($gRepo -and -not (Test-Path -LiteralPath $gRepo -PathType Container)) { throw "A pasta local do repositorio nao existe: $gRepo" }
-        $gKey = $ui.GitKey.Text.Trim(); if ($gKey -and -not (Test-Path -LiteralPath $gKey -PathType Leaf)) { throw "O arquivo da chave SSH nao existe: $gKey" }
-        $gMail = $ui.GitMail.Text.Trim(); if ($gMail -and $gMail -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { throw "E-mail do autor invalido." }
+        $gRemote = $ui.GitRemote.Text.Trim(); if ($gRemote -and $gRemote -notmatch '^(git@[\w.\-]+:[\w.\-/]+|ssh://git@[\w.\-]+(:\d+)?/[\w.\-/]+|https://[\w.\-]+/[\w.\-/]+)$') { throw "Endereço do repositório remoto inválido. Exemplo: git@github.com:usuário/repo.git" }
+        $gBranch = $ui.GitBranch.Text.Trim(); if (-not $gBranch) { $gBranch = 'main' }; if ($gBranch -notmatch '^[\w./\-]{1,60}$') { throw "Nome de branch inválido." }
+        $gRepo = $ui.RepoPath.Text.Trim(); if ($gRepo -and -not (Test-Path -LiteralPath $gRepo -PathType Container)) { throw "A pasta local do repositório não existe: $gRepo" }
+        $gKey = $ui.GitKey.Text.Trim(); if ($gKey -and -not (Test-Path -LiteralPath $gKey -PathType Leaf)) { throw "O arquivo da chave SSH não existe: $gKey" }
+        $gMail = $ui.GitMail.Text.Trim(); if ($gMail -and $gMail -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { throw "E-mail do autor inválido." }
         $w.SharedBaseUrl = $gRead.TrimEnd('/'); $w.GitRemoteUrl = $gRemote; $w.GitBranch = $gBranch; $w.RepoPath = $gRepo
         $w.GitSshKeyPath = $gKey; $w.GitAuthorName = (($ui.GitName.Text -replace '[\x00-\x1F]', '').Trim()); $w.GitAuthorEmail = $gMail
         foreach ($evt in @('Open', 'Start', 'Success', 'Error')) { $w["Sound$evt"] = Get-AZCfgSoundSpec $evt }
@@ -676,10 +670,10 @@ function Save-AZCfgUi {
         Set-AZFavicon
         Apply-DarkTheme -Control $ui.Dialog
         Update-AZCfgSwatches
-        Update-Status "Configuracoes salvas e aplicadas (tema: $($w.Theme); iniciar com o Windows: $(if ($want) { 'sim' } else { 'nao' }); sons: $(if ($w.SoundsEnabled) { 'ativados' } else { 'desativados' }))."
-        [System.Windows.Forms.MessageBox]::Show($ui.Dialog, "Configuracoes salvas e aplicadas.", "Configuracoes", "OK", "Information") | Out-Null
+        Update-Status "Configurações salvas e aplicadas (tema: $($w.Theme); iniciar com o Windows: $(if ($want) { 'sim' } else { 'nao' }); sons: $(if ($w.SoundsEnabled) { 'ativados' } else { 'desativados' }))."
+        [System.Windows.Forms.MessageBox]::Show($ui.Dialog, "Configurações salvas e aplicadas.", "Configurações", "OK", "Information") | Out-Null
     } catch {
-        [System.Windows.Forms.MessageBox]::Show($ui.Dialog, "Nao foi possivel salvar: $($_.Exception.Message)", "Erro", "OK", "Error") | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($ui.Dialog, "Não foi possível salvar: $($_.Exception.Message)", "Erro", "OK", "Error") | Out-Null
     }
 }
 
@@ -691,7 +685,7 @@ function Show-AZConfigurator {
     $script:cfgWork.StartWithWindows = Test-AZStartupEnabled
 
     $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = "Configuracoes do AZTools"
+    $dlg.Text = "Configurações do AZTools"
     $dlg.Size = New-Object System.Drawing.Size(640, 720)
     $dlg.StartPosition = "CenterParent"
     $dlg.FormBorderStyle = "FixedDialog"
@@ -725,7 +719,7 @@ function Show-AZConfigurator {
 
     $colorRows = @(
         @('FormBackground', 'Fundo da janela'), @('ControlBackground', 'Fundo dos controles'),
-        @('ControlBorder', 'Borda dos controles'), @('Foreground', 'Cor do texto'), @('Accent', 'Cor de destaque (botoes)')
+        @('ControlBorder', 'Borda dos controles'), @('Foreground', 'Cor do texto'), @('Accent', 'Cor de destaque (botões)')
     )
     $y = 60
     foreach ($row in $colorRows) {
@@ -751,24 +745,24 @@ function Show-AZConfigurator {
     # ---------------- Grupo: Identidade Visual ----------------
     $gId = New-Object System.Windows.Forms.GroupBox; $gId.Text = "Identidade Visual (Logo e Favicon)"; $gId.Location = New-Object System.Drawing.Point(10, 236); $gId.Size = New-Object System.Drawing.Size(590, 120)
     $imgFilter = "Imagens|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico"
-    $gId.Controls.Add((New-CfgLabel "Logo (barra de titulo):" 15 28 140))
+    $gId.Controls.Add((New-CfgLabel "Logo (barra de título):" 15 28 140))
     $ui.LogoText = New-Object System.Windows.Forms.TextBox; $ui.LogoText.ReadOnly = $true; $ui.LogoText.Location = New-Object System.Drawing.Point(160, 28); $ui.LogoText.Width = 220
-    $btnLogo = New-CfgButton "Procurar..." 388 26 90; $btnLogoDef = New-CfgButton "Padrao" 484 26 90
-    $gId.Controls.Add((New-CfgLabel "Favicon (icone da janela):" 15 68 145))
+    $btnLogo = New-CfgButton "Procurar..." 388 26 90; $btnLogoDef = New-CfgButton "Padrão" 484 26 90
+    $gId.Controls.Add((New-CfgLabel "Favicon (ícone da janela):" 15 68 145))
     $ui.FaviconText = New-Object System.Windows.Forms.TextBox; $ui.FaviconText.ReadOnly = $true; $ui.FaviconText.Location = New-Object System.Drawing.Point(160, 68); $ui.FaviconText.Width = 220
-    $btnFav = New-CfgButton "Procurar..." 388 66 90; $btnFavDef = New-CfgButton "Padrao" 484 66 90
+    $btnFav = New-CfgButton "Procurar..." 388 66 90; $btnFavDef = New-CfgButton "Padrão" 484 66 90
     $btnLogo.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog; $ofd.Filter = "Imagens|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico"
         if ($ofd.ShowDialog($script:cfgUi.Dialog) -eq [System.Windows.Forms.DialogResult]::OK) {
             try { Test-AZImageFile $ofd.FileName; $script:cfgWork.LogoPath = $ofd.FileName; $script:cfgUi.LogoText.Text = $ofd.FileName }
-            catch { [System.Windows.Forms.MessageBox]::Show($script:cfgUi.Dialog, $_.Exception.Message, "Imagem invalida", "OK", "Warning") | Out-Null }
+            catch { [System.Windows.Forms.MessageBox]::Show($script:cfgUi.Dialog, $_.Exception.Message, "Imagem inválida", "OK", "Warning") | Out-Null }
         }
     })
     $btnFav.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog; $ofd.Filter = "Imagens|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico"
         if ($ofd.ShowDialog($script:cfgUi.Dialog) -eq [System.Windows.Forms.DialogResult]::OK) {
             try { Test-AZImageFile $ofd.FileName; $script:cfgWork.FaviconPath = $ofd.FileName; $script:cfgUi.FaviconText.Text = $ofd.FileName }
-            catch { [System.Windows.Forms.MessageBox]::Show($script:cfgUi.Dialog, $_.Exception.Message, "Imagem invalida", "OK", "Warning") | Out-Null }
+            catch { [System.Windows.Forms.MessageBox]::Show($script:cfgUi.Dialog, $_.Exception.Message, "Imagem inválida", "OK", "Warning") | Out-Null }
         }
     })
     $btnLogoDef.Add_Click({ $script:cfgWork.LogoPath = ""; $script:cfgUi.LogoText.Text = "" })
@@ -777,20 +771,20 @@ function Show-AZConfigurator {
     $scroll.Controls.Add($gId)
 
     # ---------------- Grupo: Inicializacao ----------------
-    $gStart = New-Object System.Windows.Forms.GroupBox; $gStart.Text = "Inicializacao"; $gStart.Location = New-Object System.Drawing.Point(10, 364); $gStart.Size = New-Object System.Drawing.Size(590, 82)
+    $gStart = New-Object System.Windows.Forms.GroupBox; $gStart.Text = "Inicialização"; $gStart.Location = New-Object System.Drawing.Point(10, 364); $gStart.Size = New-Object System.Drawing.Size(590, 82)
     $ui.StartupCheck = New-Object System.Windows.Forms.CheckBox; $ui.StartupCheck.Text = "Iniciar o AZTools junto com o Windows (como administrador)"; $ui.StartupCheck.Location = New-Object System.Drawing.Point(15, 24); $ui.StartupCheck.Width = 345
     $ui.StartupCheck.Text = "Iniciar com o Windows (administrador)"
     $ui.AutoCheck = New-Object System.Windows.Forms.CheckBox; $ui.AutoCheck.Text = "Analisar abas pesadas automaticamente"; $ui.AutoCheck.Location = New-Object System.Drawing.Point(365, 24); $ui.AutoCheck.Width = 215
-    $lblStartInfo = New-CfgLabel "Cria uma tarefa agendada que abre o AZTools 30s apos o login, baixando a versao mais recente (com verificacao SHA256) ou usando a copia local se estiver offline." 15 46 565
+    $lblStartInfo = New-CfgLabel "Cria uma tarefa agendada que abre o AZTools 30s após o login, baixando a versão mais recente (com verificação SHA256) ou usando a copia local se estiver offline." 15 46 565
     $lblStartInfo.Height = 30; $lblStartInfo.TextAlign = "TopLeft"
     $gStart.Controls.AddRange(@($ui.StartupCheck, $ui.AutoCheck, $lblStartInfo))
     $scroll.Controls.Add($gStart)
 
     # ---------------- Grupo: Sons ----------------
-    $gSnd = New-Object System.Windows.Forms.GroupBox; $gSnd.Text = "Sons de Execucao"; $gSnd.Location = New-Object System.Drawing.Point(10, 454); $gSnd.Size = New-Object System.Drawing.Size(590, 190)
+    $gSnd = New-Object System.Windows.Forms.GroupBox; $gSnd.Text = "Sons de Execução"; $gSnd.Location = New-Object System.Drawing.Point(10, 454); $gSnd.Size = New-Object System.Drawing.Size(590, 190)
     $ui.SoundsCheck = New-Object System.Windows.Forms.CheckBox; $ui.SoundsCheck.Text = "Ativar sons"; $ui.SoundsCheck.Location = New-Object System.Drawing.Point(15, 22); $ui.SoundsCheck.Width = 200
     $gSnd.Controls.Add($ui.SoundsCheck)
-    $sndRows = @(@('Open', 'Ao abrir o AZTools'), @('Start', 'Ao iniciar execucao'), @('Success', 'Concluido com sucesso'), @('Error', 'Concluido com falha'))
+    $sndRows = @(@('Open', 'Ao abrir o AZTools'), @('Start', 'Ao iniciar execução'), @('Success', 'Concluído com sucesso'), @('Error', 'Concluído com falha'))
     $y = 52
     foreach ($sr in $sndRows) {
         $evt = $sr[0]
@@ -832,20 +826,20 @@ function Show-AZConfigurator {
 
     # ---------------- Grupo: Repositorio Git (configuracao compartilhada) ----------------
     function New-CfgText($x, $y, $w) { $t = New-Object System.Windows.Forms.TextBox; $t.Location = New-Object System.Drawing.Point($x, $y); $t.Width = $w; return $t }
-    $gGit = New-Object System.Windows.Forms.GroupBox; $gGit.Text = "Repositorio Git (configuracao compartilhada)"; $gGit.Location = New-Object System.Drawing.Point(10, 762); $gGit.Size = New-Object System.Drawing.Size(590, 290)
+    $gGit = New-Object System.Windows.Forms.GroupBox; $gGit.Text = "Repositório Git (configuração compartilhada)"; $gGit.Location = New-Object System.Drawing.Point(10, 762); $gGit.Size = New-Object System.Drawing.Size(590, 290)
     $gGit.Controls.Add((New-CfgLabel "Leitura (https):" 15 25 130));          $ui.GitRead   = New-CfgText 150 25 420
-    $gGit.Controls.Add((New-CfgLabel "Repositorio remoto:" 15 55 130));       $ui.GitRemote = New-CfgText 150 55 420
+    $gGit.Controls.Add((New-CfgLabel "Repositório remoto:" 15 55 130));       $ui.GitRemote = New-CfgText 150 55 420
     $gGit.Controls.Add((New-CfgLabel "Branch:" 15 85 130));                   $ui.GitBranch = New-CfgText 150 85 120
     $gGit.Controls.Add((New-CfgLabel "Pasta local do repo:" 15 115 130));     $ui.RepoPath  = New-CfgText 150 115 330
     $gGit.Controls.Add((New-CfgLabel "Chave SSH (arquivo):" 15 145 130));     $ui.GitKey    = New-CfgText 150 145 330
     $gGit.Controls.Add((New-CfgLabel "Autor (nome / e-mail):" 15 175 130));   $ui.GitName   = New-CfgText 150 175 200; $ui.GitMail = New-CfgText 360 175 210
     $btnRepoBrowse = New-CfgButton "Procurar..." 490 113 80; $btnKeyBrowse = New-CfgButton "Procurar..." 490 143 80
-    $btnGitTest = New-CfgButton "Testar conexao com o git" 15 210 190
+    $btnGitTest = New-CfgButton "Testar conexão com o git" 15 210 190
     $ui.GitResult = New-CfgLabel "" 215 210 360
-    $ui.GitInfo = New-CfgLabel "Leitura: de onde todos baixam a configuracao (vazio = padrao). Remoto/chave/branch/autor: usados ao PUBLICAR (admin). Salva-se apenas o CAMINHO da chave, nunca o conteudo; chave com senha exige agente SSH. Senhas e tokens nao sao guardados." 15 240 560
+    $ui.GitInfo = New-CfgLabel "Leitura: de onde todos baixam a configuração (vazio = padrão). Remoto/chave/branch/autor: usados ao PUBLICAR (admin). Salva-se apenas o CAMINHO da chave, nunca o conteúdo; chave com senha exige agente SSH. Senhas e tokens não são guardados." 15 240 560
     $ui.GitInfo.Height = 44; $ui.GitInfo.TextAlign = "TopLeft"
     $btnRepoBrowse.Add_Click({
-        $fb = New-Object System.Windows.Forms.FolderBrowserDialog; $fb.Description = "Pasta local do repositorio (a que contem .git)"
+        $fb = New-Object System.Windows.Forms.FolderBrowserDialog; $fb.Description = "Pasta local do repositório (a que contem .git)"
         if ($fb.ShowDialog($script:cfgUi.Dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $script:cfgUi.RepoPath.Text = $fb.SelectedPath }
     })
     $btnKeyBrowse.Add_Click({
@@ -854,7 +848,7 @@ function Show-AZConfigurator {
     })
     $btnGitTest.Add_Click({
         $u = $script:cfgUi
-        $u.GitResult.ForeColor = $script:themeColors.Foreground; $u.GitResult.Text = "Testando (ate 30 s)..."
+        $u.GitResult.ForeColor = $script:themeColors.Foreground; $u.GitResult.Text = "Testando (até 30 s)..."
         $u.Dialog.Cursor = [System.Windows.Forms.Cursors]::WaitCursor; [System.Windows.Forms.Application]::DoEvents()
         try { $r = Test-AZGitConnection -Url $u.GitRemote.Text.Trim() -Branch $u.GitBranch.Text.Trim() -KeyPath $u.GitKey.Text.Trim() }
         finally { $u.Dialog.Cursor = [System.Windows.Forms.Cursors]::Default }
@@ -865,7 +859,7 @@ function Show-AZConfigurator {
     $scroll.Controls.Add($gGit)
     # ---------------- Botoes inferiores ----------------
     $btnSave = New-CfgButton "Salvar e Aplicar" 10 8 150
-    $btnReset = New-CfgButton "Restaurar Padrao" 168 8 150
+    $btnReset = New-CfgButton "Restaurar Padrão" 168 8 150
     $btnClose = New-CfgButton "Fechar" 508 8 100
     $btnSave.Add_Click({ Save-AZCfgUi })
     $btnReset.Add_Click({

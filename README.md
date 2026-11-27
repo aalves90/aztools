@@ -11,6 +11,8 @@ Distribuida de duas formas: **instalavel (AZTools.msi / AZTools.exe)** ou o **la
 3. sem rede ou com download invalido, usa a ultima copia local valida;
 4. executa o script com o Windows PowerShell. Log: `%LOCALAPPDATA%\AZTools\Logs\launcher.log`.
 
+Diagnostico de travamentos: o AZTools registra em `%LOCALAPPDATA%\AZTools\Logs\ui-stalls.log` quando a janela fica mais de 4 s sem responder (com a atividade em andamento).
+
 Opcoes: `AZTools.exe --check` (baixa/valida sem abrir), `--offline`, `--version`.
 A TI pode apontar outro endereco com `C:\ProgramData\AZTools\launcher.json` -> `{"BaseUrl":"https://..."}` (somente https).
 

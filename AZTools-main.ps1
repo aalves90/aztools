@@ -1557,6 +1557,54 @@ $script:consoleMirror = [bool]$env:AZTOOLS_DEBUG
 $script:jobMsgQueue = New-Object System.Collections.Generic.Queue[string]
 $script:jobComplete = $false; $script:jobReboot = $false
 
+function Read-AZExecutionQueue {
+    # Passa as mensagens da execucao em segundo plano (ConcurrentQueue) para a fila local da janela
+    $q = $script:executionJob.Queue; if (-not $q) { return }
+    $m = $null
+    while ($q.TryDequeue([ref]$m)) { $script:jobMsgQueue.Enqueue("$m") }
+}
+
+function Stop-AZExecution {
+    $j = $script:executionJob; $script:executionJob = $null
+    if (-not $j) { return }
+    try { if (-not $j.Handle.IsCompleted) { [void]$j.Ps.BeginStop($null, $null) } else { $j.Ps.Dispose(); $j.Runspace.Dispose() } } catch { }
+}
+
+# --- Vigia da janela: registra em ui-stalls.log quando a interface fica sem responder (para diagnosticar travamentos) ---
+$script:uiBeat = [hashtable]::Synchronized(@{ Beat = [DateTime]::UtcNow.Ticks; Activity = ""; Quit = $false })
+$script:uiBeatTimer = New-Object System.Windows.Forms.Timer
+$script:uiBeatTimer.Interval = 500
+$script:uiBeatTimer.Add_Tick({ $script:uiBeat.Beat = [DateTime]::UtcNow.Ticks })
+$script:uiWatchdog = $null
+function Start-AZUiWatchdog {
+    try {
+        $logDir = Join-Path $env:LOCALAPPDATA "AZTools\Logs"
+        New-Item -Path $logDir -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+        $script:uiBeatTimer.Start()
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            param($beat, $logFile, $procId)
+            $reported = $false; $since = $null
+            while (-not $beat.Quit) {
+                Start-Sleep -Milliseconds 1000
+                $age = ([DateTime]::UtcNow.Ticks - $beat.Beat) / 1e7
+                if ($age -gt 4 -and -not $reported) {
+                    $reported = $true; $since = Get-Date
+                    $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
+                    $kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$procId" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ','
+                    $line = "{0:yyyy-MM-dd HH:mm:ss}  JANELA SEM RESPOSTA ha {1:N1}s | atividade: {2} | CPU {3:N0}s | memoria {4:N0} MB | processos filhos: {5}" -f (Get-Date), $age, $beat.Activity, $p.CPU, ($p.WorkingSet64 / 1MB), $kids
+                    try { Add-Content -Path $logFile -Value $line -Encoding UTF8 } catch { }
+                } elseif ($age -lt 1.5 -and $reported) {
+                    $reported = $false
+                    try { Add-Content -Path $logFile -Value ("{0:yyyy-MM-dd HH:mm:ss}  janela voltou a responder apos ~{1:N0}s (atividade: {2})" -f (Get-Date), ((Get-Date) - $since).TotalSeconds, $beat.Activity) -Encoding UTF8 } catch { }
+                }
+            }
+        }).AddArgument($script:uiBeat).AddArgument((Join-Path $logDir "ui-stalls.log")).AddArgument($PID)
+        [void]$ps.BeginInvoke()
+        $script:uiWatchdog = $ps
+    } catch { }
+}
+
 function Add-AZLogBatch([string[]]$Messages) {
     # Grava varias linhas de uma vez (um AppendText e um ScrollToCaret) - evita travar a janela com rajadas de log
     if (-not $Messages -or $Messages.Count -eq 0) { return }
@@ -1787,7 +1835,7 @@ function Hide-LoadingOverlay {
 
 function Run-Task($description, $action) {
     $uiBusy = [bool]$script:isUiThread     # false dentro dos jobs (nao ha janela)
-    if ($uiBusy) { Enter-AZUiBusy }
+    if ($uiBusy) { Enter-AZUiBusy; $script:uiBeat.Activity = "tarefa na janela: $description" }
     try {
         Update-Status ">> Iniciando: $description..."
         try {
@@ -1821,7 +1869,7 @@ function Run-Task($description, $action) {
             Update-Status $errorDetails
             throw
         }
-    } finally { if ($uiBusy) { Exit-AZUiBusy } }
+    } finally { if ($uiBusy) { Exit-AZUiBusy; $script:uiBeat.Activity = "" } }
 }
 
 function Confirm-Action($message, $title = "Confirmação") {
@@ -4156,7 +4204,12 @@ $selectedItems | ForEach-Object {
 }
     Start-Execution -CustomTasks $customTasksToRun
 }
-function Scan-RegistryApps { $scanRegButton.Enabled = $false; $searchForUpdateButton.Enabled = $false; $uninstallRegButton.Enabled = $false; Run-Task "Verificar Apps Instalados (Registro)" { Update-RegisteredAppsList }; $scanRegButton.Enabled = $true }
+function Scan-RegistryApps {
+    # Em segundo plano (antes rodava na thread da janela e a congelava por alguns segundos)
+    $scanRegButton.Enabled = $false; $searchForUpdateButton.Enabled = $false; $uninstallRegButton.Enabled = $false
+    $script:regScanEnable = { $scanRegButton.Enabled = $true; $searchForUpdateButton.Enabled = ($regUpdatesListView.SelectedItems.Count -gt 0); $uninstallRegButton.Enabled = ($regUpdatesListView.CheckedItems.Count -gt 0) }
+    Update-RegisteredAppsListAsync -OnDone { & $script:regScanEnable; Populate-AppsTreeView } -OnError { & $script:regScanEnable }
+}
 
 function Uninstall-SelectedApps { 
     $uninstallRegButton.Enabled = $false
@@ -4263,62 +4316,46 @@ function Check-WindowsFeaturesStatus {
     $loadingItem = New-Object System.Windows.Forms.ListViewItem("Analisando, por favor aguarde...")
     $loadingItem.ForeColor = (Get-AZSemanticColor 'Info')
     $windowsFeaturesListView.Items.Add($loadingItem)
-    Update-Status "Iniciando análise dos Recursos do Windows... (A UI pode congelar por um momento)"
-    
-    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-    
-    try {
-        # --- ETAPA 1: Executar o comando e coletar apenas os dados necessarios ---
-        $allFeatures = Get-WindowsOptionalFeature -Online -ErrorAction Stop
-        
-        $results = foreach ($feature in $allFeatures) {
-            [pscustomobject]@{
-                FeatureName = $feature.FeatureName
-                State       = $feature.State.ToString()
-            }
-        }
+    Update-Status "Iniciando análise dos Recursos do Windows em segundo plano (pode levar de 20 s a 1 min; a janela continua livre)..."
+    $script:featuresAnalyzeButton = $analyzeButton
+    $form.Cursor = [System.Windows.Forms.Cursors]::AppStarting
 
-        # --- ETAPA 2: Popular a lista com a nova estrutura de 2 colunas ---
+    Start-AZAsync -Work {
+        Get-WindowsOptionalFeature -Online -ErrorAction Stop | ForEach-Object { @{ FeatureName = "$($_.FeatureName)"; State = "$($_.State)" } }
+    } -OnDone {
+        param($r)
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        if ($script:featuresAnalyzeButton) { $script:featuresAnalyzeButton.Enabled = $true }
+        $results = @($r | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ FeatureName = "$($_.FeatureName)"; State = "$($_.State)" } })
         $windowsFeaturesListView.BeginUpdate()
-        $windowsFeaturesListView.Items.Clear()
-
-        if ($results) {
-            $script:cachedWindowsFeatures = $results
-            Update-Status "Análise concluída. Populando a lista com $($results.Count) recursos..."
-
-            foreach ($feature in $script:cachedWindowsFeatures) {
-                $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName) # Primeira coluna e o Nome Tecnico
-                $item.SubItems.Add($feature.State) | Out-Null                         # Segunda coluna e o Status
-                $item.Tag = $feature.FeatureName
-                
-                if ($feature.State -eq 'Enabled') {
-                    $item.ForeColor = (Get-AZSemanticColor 'Ok')
-                    $item.Checked = $false 
-                } else {
-                    $item.ForeColor = (Get-AZSemanticColor 'Bad')
+        try {
+            $windowsFeaturesListView.Items.Clear()
+            if ($results.Count -gt 0) {
+                $script:cachedWindowsFeatures = $results
+                $rows = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
+                foreach ($feature in $results) {
+                    $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName)
+                    [void]$item.SubItems.Add($feature.State)
+                    $item.Tag = $feature.FeatureName
+                    $item.ForeColor = if ($feature.State -eq 'Enabled') { Get-AZSemanticColor 'Ok' } else { Get-AZSemanticColor 'Bad' }
+                    $rows.Add($item)
                 }
-                $windowsFeaturesListView.Items.Add($item) | Out-Null
-            }
-            Update-Status "Lista de Recursos do Windows carregada com sucesso."
-        } else {
-            Update-Status "AVISO: Nenhum recurso opcional foi encontrado após a análise."
-        }
-
-    } catch {
-        Update-Status "ERRO CRÍTICO ao analisar Recursos do Windows: $($_.Exception.Message)"
+                $windowsFeaturesListView.Items.AddRange($rows.ToArray())
+                Update-Status "Lista de Recursos do Windows carregada: $($results.Count) recursos."
+            } else { Update-Status "AVISO: Nenhum recurso opcional foi encontrado após a análise." }
+        } finally { $windowsFeaturesListView.EndUpdate() }
+        $windowsFeaturesListView.AutoResizeColumns(1)
+    } -OnError {
+        param($m)
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        if ($script:featuresAnalyzeButton) { $script:featuresAnalyzeButton.Enabled = $true }
+        Update-Status "ERRO CRÍTICO ao analisar Recursos do Windows: $m"
         $windowsFeaturesListView.Items.Clear()
         $errorItem = New-Object System.Windows.Forms.ListViewItem("Falha ao carregar recursos. Verifique o log.")
         $errorItem.ForeColor = (Get-AZSemanticColor 'Bad')
-        $windowsFeaturesListView.Items.Add($errorItem)
-    } finally {
-        # --- ETAPA 3: Limpeza da UI ---
-        $windowsFeaturesListView.EndUpdate()
-        $windowsFeaturesListView.AutoResizeColumns(1)
-        if ($analyzeButton) { $analyzeButton.Enabled = $true }
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        [void]$windowsFeaturesListView.Items.Add($errorItem)
     }
 }
-
 function Analyze-Bloatware {
     $panel = $bloatwarePanel
     $panel.AnalyzeButton.Enabled = $false
@@ -6218,45 +6255,62 @@ function Start-Execution {
 
     $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Start-AZTeamsApp', 'Backup-AZTeamsBackgrounds', 'Get-AZMissingTeamsBackgrounds', 'Restore-AZTeamsBackgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Get-AZWindowsVersionInfo', 'Show-WindowsUpdateStatus', 'Test-DirectoryIntegration', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache', 'Invoke-NativeCapture', 'Install-CustomUrlApp', 'ConvertTo-PSLiteral' )
 
+    # Funcoes copiadas como TEXTO (cada runspace tem o proprio estado de sessao; scriptblocks do runspace da janela nao podem ser usados la)
     $functionDefinitions = @{}
-    $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = (Get-Content "function:$_") } }   
-    
+    $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = "$((Get-Content "function:$_") -join "`n")" } }
+
+    # Tarefas tambem como texto
+    $taskList = @($backgroundTasksToRun | ForEach-Object {
+        $def = $_.Definition
+        if ($def -is [hashtable]) { @{ Name = "$($_.Name)"; Definition = @{ Action = "$($def.Action)" } } } else { @{ Name = "$($_.Name)"; Definition = "$def" } }
+    })
+
+    # Executa em um RUNSPACE no proprio processo (antes: Start-Job). Sem processo novo (~1 s travando a janela), sem
+    # serializacao de saida via Receive-Job e sem a ponte de host (progresso/prompts) que podia prender a janela.
     $sb = {
-        param($tasks, $functions, $stopOnFailFlag)
+        param($tasks, $functions, $stopOnFailFlag, $cfg, $q)
         foreach ($funcName in $functions.Keys) { Set-Item -Path "Function:\$funcName" -Value $functions[$funcName] }
         $ProgressPreference = 'SilentlyContinue'; $ConfirmPreference = 'None'
-        function Update-Status($message) { Write-Output "LOG:$message" }
-        
+        function Update-Status($message) { $q.Enqueue("LOG:$message") }
+
         $script:taskResults = [ordered]@{}
         $script:rebootRequired = $false
-        $script:config = $using:script:config
+        $script:config = $cfg
 
         $total = $tasks.Count; $c = 0; $failed = $false
         foreach ($task in $tasks) {
-            Write-Output ("TASKSTART:{0}:{1}:{2}" -f ($c + 1), $total, $task.Name)
+            $q.Enqueue(("TASKSTART:{0}:{1}:{2}" -f ($c + 1), $total, $task.Name))
             try {
                 $action = if ($task.Definition -is [hashtable]) { $task.Definition.Action } else { $task.Definition }
                 Run-Task -description $task.Name -action $action
             } catch {
                 $failed = $true
-                $errorMessage = "ERRO FATAL NA TAREFA '$($task.Name)': $($_.Exception.ToString())"
-                Write-Output "LOG:$errorMessage"
+                $q.Enqueue("LOG:ERRO FATAL NA TAREFA '$($task.Name)': $($_.Exception.ToString())")
                 if ($stopOnFailFlag) {
-                    Write-Output "LOG:--- Execução interrompida devido a opção 'Parar na primeira falha' ---"
+                    $q.Enqueue("LOG:--- Execução interrompida devido à opção 'Parar na primeira falha' ---")
                     break
                 }
             }
             $c++; $p = [int](($c / $total) * 100)
-            Write-Output ("PROGRESS:{0}:{1}" -f $p, $task.Name)
+            $q.Enqueue(("PROGRESS:{0}:{1}" -f $p, $task.Name))
         }
-        Write-Output "REBOOT_REQUIRED:$($script:rebootRequired)"
-        Write-Output "COMPLETE:$failed"
+        $q.Enqueue("REBOOT_REQUIRED:$($script:rebootRequired)")
+        $q.Enqueue("COMPLETE:$failed")
     }
 
-    $args = @( $backgroundTasksToRun, $functionDefinitions, $stopOnFail )
-    $script:executionJob = Start-Job -ScriptBlock $sb -ArgumentList $args
+    $q = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
+    $rs.Open()
+    $ps = [powershell]::Create(); $ps.Runspace = $rs
+    [void]$ps.AddScript($sb.ToString()).AddArgument($taskList).AddArgument($functionDefinitions).AddArgument([bool]$stopOnFail).AddArgument($script:config).AddArgument($q)
+    $handle = $ps.BeginInvoke()
+    $job = [pscustomobject]@{ Ps = $ps; Runspace = $rs; Handle = $handle; Queue = $q }
+    Add-Member -InputObject $job -MemberType ScriptProperty -Name State -Value { if (-not $this.Handle.IsCompleted) { 'Running' } elseif ($this.Ps.InvocationStateInfo.State -eq 'Failed') { 'Failed' } else { 'Completed' } }
+    $script:executionJob = $job
+    $script:uiBeat.Activity = "executando tarefas em segundo plano ($($backgroundTasksToRun.Count))"
     $script:progressTimer.Start()
-}          
+}
 function Clean-OrphanedRegistryEntries {
     Run-Task "Limpeza de Desinstaladores Órfãos do Registro" {
         Update-Status "... Verificando Desinstaladores Órfãos no Registro do Windows..."
@@ -7956,7 +8010,7 @@ $script:progressTimer.Add_Tick({
     }
 
     # Le o que o job produziu e enfileira; processa por um orcamento de ~70 ms por tick (a janela nunca fica presa em rajadas de log)
-    foreach ($m in @(Receive-Job $script:executionJob)) { if ($m -is [string]) { $script:jobMsgQueue.Enqueue($m) } }
+    Read-AZExecutionQueue
     $budget = [System.Diagnostics.Stopwatch]::StartNew()
     $logBuf = New-Object System.Collections.Generic.List[string]
     while ($script:jobMsgQueue.Count -gt 0 -and $budget.ElapsedMilliseconds -lt 70) {
@@ -7988,9 +8042,14 @@ $script:progressTimer.Add_Tick({
     if ($script:progSub -gt 0 -and $logBuf.Count -gt 0) { Update-AZJobProgress }
     if ($script:executionJob -and $script:executionJob.State -eq 'Running' -and $script:progIdx -gt 0) { Update-AZJobProgress }   # mantem tempo/animacao vivos
 
-    if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped') -and $script:jobMsgQueue.Count -eq 0) {
+    $finalLog = @()
+    if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped') -and $script:jobMsgQueue.Count -eq 0 -and $script:executionJob.Queue.IsEmpty) {
         # (job acabou e a fila de mensagens foi toda mostrada)
-        foreach ($m in @(Receive-Job $script:executionJob)) { if ($m -is [string]) { if ($m.StartsWith("COMPLETE:")) { $script:jobComplete = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($m.Split(":")[1] -eq 'True') } } }
+        Read-AZExecutionQueue
+        while ($script:jobMsgQueue.Count -gt 0) { $m = $script:jobMsgQueue.Dequeue(); if ($m.StartsWith("COMPLETE:")) { $script:jobComplete = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("LOG:")) { $finalLog += $m.Substring(4) } }
+        # erros que escaparam das tarefas (excecoes nao tratadas no executor)
+        foreach ($er in @($script:executionJob.Ps.Streams.Error | Select-Object -First 5)) { $finalLog += "ERRO (execução): $($er.ToString())" }
+        if ($finalLog.Count -gt 0) { Add-AZLogBatch $finalLog }
         $script:progressTimer.Stop()
         $anyTaskFailed = $script:jobComplete -or ($script:executionJob.State -eq 'Failed')
         if ($script:jobReboot) { $script:rebootRequired = $true }
@@ -8026,8 +8085,8 @@ $script:progressTimer.Add_Tick({
             [System.Windows.Forms.MessageBox]::Show("Uma ou mais tarefas requerem que o computador seja reiniciado para aplicar as alterações.", "Reinicialização Necessária", "OK", "Warning")
         }
 
-        Remove-Job $script:executionJob -Force
-        $script:executionJob = $null
+        Stop-AZExecution
+        $script:uiBeat.Activity = ""
     }
 })
 
@@ -8049,7 +8108,8 @@ $form.Add_FormClosing({
 
     # Limpeza de recursos: timers, jobs pendentes e o arquivo de log
     foreach ($t in @($script:progressTimer, $script:initialScanTimer)) { if ($t) { try { $t.Stop(); $t.Dispose() } catch {} } }
-    if ($script:executionJob) { try { Stop-Job $script:executionJob -ErrorAction SilentlyContinue; Remove-Job $script:executionJob -Force -ErrorAction SilentlyContinue } catch {} }
+    if ($script:executionJob) { Stop-AZExecution }
+    try { $script:uiBeatTimer.Stop(); $script:uiBeat.Quit = $true; if ($script:uiWatchdog) { $script:uiWatchdog.Dispose() } } catch {}
     if ($script:logWriter) { try { $script:logWriter.Flush(); $script:logWriter.Dispose() } catch {}; $script:logWriter = $null }
 })
 
@@ -8213,6 +8273,7 @@ $featuresSearchBox.Add_TextChanged({
 $script:manualHintShown = @{}
 $tabControl.Add_SelectedIndexChanged({
     $currentTabName = $tabControl.SelectedTab.Text
+    $script:uiBeat.Activity = "aba: $currentTabName"
     
     # Controle dos botoes de execucao (Run Current)
     $runnableTabs = @("Sistema e Manutenção", "Recursos do Windows (Beta)", "Personalização (Beta)", "Softwares", "Otimização e Bloatware", "Endpoint Security")
@@ -8652,6 +8713,7 @@ $form.Add_Shown({
     try { $toolTipAccess.SetToolTip($titleLabel, $script:appVersionInfo) } catch { }
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
     Start-AZUpdateCheck  # confere se ha versao nova do proprio AZTools
+    Start-AZUiWatchdog   # registra travamentos da janela em Logs\ui-stalls.log
     
     # Logo e favicon (personalizados no Configurador, ou o logo padrao online)
     Set-AZLogo

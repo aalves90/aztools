@@ -368,7 +368,12 @@ $selectedItems | ForEach-Object {
 }
     Start-Execution -CustomTasks $customTasksToRun
 }
-function Scan-RegistryApps { $scanRegButton.Enabled = $false; $searchForUpdateButton.Enabled = $false; $uninstallRegButton.Enabled = $false; Run-Task "Verificar Apps Instalados (Registro)" { Update-RegisteredAppsList }; $scanRegButton.Enabled = $true }
+function Scan-RegistryApps {
+    # Em segundo plano (antes rodava na thread da janela e a congelava por alguns segundos)
+    $scanRegButton.Enabled = $false; $searchForUpdateButton.Enabled = $false; $uninstallRegButton.Enabled = $false
+    $script:regScanEnable = { $scanRegButton.Enabled = $true; $searchForUpdateButton.Enabled = ($regUpdatesListView.SelectedItems.Count -gt 0); $uninstallRegButton.Enabled = ($regUpdatesListView.CheckedItems.Count -gt 0) }
+    Update-RegisteredAppsListAsync -OnDone { & $script:regScanEnable; Populate-AppsTreeView } -OnError { & $script:regScanEnable }
+}
 
 function Uninstall-SelectedApps { 
     $uninstallRegButton.Enabled = $false
@@ -475,62 +480,46 @@ function Check-WindowsFeaturesStatus {
     $loadingItem = New-Object System.Windows.Forms.ListViewItem("Analisando, por favor aguarde...")
     $loadingItem.ForeColor = (Get-AZSemanticColor 'Info')
     $windowsFeaturesListView.Items.Add($loadingItem)
-    Update-Status "Iniciando análise dos Recursos do Windows... (A UI pode congelar por um momento)"
-    
-    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-    
-    try {
-        # --- ETAPA 1: Executar o comando e coletar apenas os dados necessarios ---
-        $allFeatures = Get-WindowsOptionalFeature -Online -ErrorAction Stop
-        
-        $results = foreach ($feature in $allFeatures) {
-            [pscustomobject]@{
-                FeatureName = $feature.FeatureName
-                State       = $feature.State.ToString()
-            }
-        }
+    Update-Status "Iniciando análise dos Recursos do Windows em segundo plano (pode levar de 20 s a 1 min; a janela continua livre)..."
+    $script:featuresAnalyzeButton = $analyzeButton
+    $form.Cursor = [System.Windows.Forms.Cursors]::AppStarting
 
-        # --- ETAPA 2: Popular a lista com a nova estrutura de 2 colunas ---
+    Start-AZAsync -Work {
+        Get-WindowsOptionalFeature -Online -ErrorAction Stop | ForEach-Object { @{ FeatureName = "$($_.FeatureName)"; State = "$($_.State)" } }
+    } -OnDone {
+        param($r)
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        if ($script:featuresAnalyzeButton) { $script:featuresAnalyzeButton.Enabled = $true }
+        $results = @($r | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ FeatureName = "$($_.FeatureName)"; State = "$($_.State)" } })
         $windowsFeaturesListView.BeginUpdate()
-        $windowsFeaturesListView.Items.Clear()
-
-        if ($results) {
-            $script:cachedWindowsFeatures = $results
-            Update-Status "Análise concluída. Populando a lista com $($results.Count) recursos..."
-
-            foreach ($feature in $script:cachedWindowsFeatures) {
-                $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName) # Primeira coluna e o Nome Tecnico
-                $item.SubItems.Add($feature.State) | Out-Null                         # Segunda coluna e o Status
-                $item.Tag = $feature.FeatureName
-                
-                if ($feature.State -eq 'Enabled') {
-                    $item.ForeColor = (Get-AZSemanticColor 'Ok')
-                    $item.Checked = $false 
-                } else {
-                    $item.ForeColor = (Get-AZSemanticColor 'Bad')
+        try {
+            $windowsFeaturesListView.Items.Clear()
+            if ($results.Count -gt 0) {
+                $script:cachedWindowsFeatures = $results
+                $rows = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
+                foreach ($feature in $results) {
+                    $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName)
+                    [void]$item.SubItems.Add($feature.State)
+                    $item.Tag = $feature.FeatureName
+                    $item.ForeColor = if ($feature.State -eq 'Enabled') { Get-AZSemanticColor 'Ok' } else { Get-AZSemanticColor 'Bad' }
+                    $rows.Add($item)
                 }
-                $windowsFeaturesListView.Items.Add($item) | Out-Null
-            }
-            Update-Status "Lista de Recursos do Windows carregada com sucesso."
-        } else {
-            Update-Status "AVISO: Nenhum recurso opcional foi encontrado após a análise."
-        }
-
-    } catch {
-        Update-Status "ERRO CRÍTICO ao analisar Recursos do Windows: $($_.Exception.Message)"
+                $windowsFeaturesListView.Items.AddRange($rows.ToArray())
+                Update-Status "Lista de Recursos do Windows carregada: $($results.Count) recursos."
+            } else { Update-Status "AVISO: Nenhum recurso opcional foi encontrado após a análise." }
+        } finally { $windowsFeaturesListView.EndUpdate() }
+        $windowsFeaturesListView.AutoResizeColumns(1)
+    } -OnError {
+        param($m)
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        if ($script:featuresAnalyzeButton) { $script:featuresAnalyzeButton.Enabled = $true }
+        Update-Status "ERRO CRÍTICO ao analisar Recursos do Windows: $m"
         $windowsFeaturesListView.Items.Clear()
         $errorItem = New-Object System.Windows.Forms.ListViewItem("Falha ao carregar recursos. Verifique o log.")
         $errorItem.ForeColor = (Get-AZSemanticColor 'Bad')
-        $windowsFeaturesListView.Items.Add($errorItem)
-    } finally {
-        # --- ETAPA 3: Limpeza da UI ---
-        $windowsFeaturesListView.EndUpdate()
-        $windowsFeaturesListView.AutoResizeColumns(1)
-        if ($analyzeButton) { $analyzeButton.Enabled = $true }
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        [void]$windowsFeaturesListView.Items.Add($errorItem)
     }
 }
-
 function Analyze-Bloatware {
     $panel = $bloatwarePanel
     $panel.AnalyzeButton.Enabled = $false

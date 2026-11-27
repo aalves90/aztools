@@ -206,7 +206,7 @@ $script:progressTimer.Add_Tick({
     }
 
     # Le o que o job produziu e enfileira; processa por um orcamento de ~70 ms por tick (a janela nunca fica presa em rajadas de log)
-    foreach ($m in @(Receive-Job $script:executionJob)) { if ($m -is [string]) { $script:jobMsgQueue.Enqueue($m) } }
+    Read-AZExecutionQueue
     $budget = [System.Diagnostics.Stopwatch]::StartNew()
     $logBuf = New-Object System.Collections.Generic.List[string]
     while ($script:jobMsgQueue.Count -gt 0 -and $budget.ElapsedMilliseconds -lt 70) {
@@ -238,9 +238,14 @@ $script:progressTimer.Add_Tick({
     if ($script:progSub -gt 0 -and $logBuf.Count -gt 0) { Update-AZJobProgress }
     if ($script:executionJob -and $script:executionJob.State -eq 'Running' -and $script:progIdx -gt 0) { Update-AZJobProgress }   # mantem tempo/animacao vivos
 
-    if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped') -and $script:jobMsgQueue.Count -eq 0) {
+    $finalLog = @()
+    if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped') -and $script:jobMsgQueue.Count -eq 0 -and $script:executionJob.Queue.IsEmpty) {
         # (job acabou e a fila de mensagens foi toda mostrada)
-        foreach ($m in @(Receive-Job $script:executionJob)) { if ($m -is [string]) { if ($m.StartsWith("COMPLETE:")) { $script:jobComplete = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($m.Split(":")[1] -eq 'True') } } }
+        Read-AZExecutionQueue
+        while ($script:jobMsgQueue.Count -gt 0) { $m = $script:jobMsgQueue.Dequeue(); if ($m.StartsWith("COMPLETE:")) { $script:jobComplete = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("LOG:")) { $finalLog += $m.Substring(4) } }
+        # erros que escaparam das tarefas (excecoes nao tratadas no executor)
+        foreach ($er in @($script:executionJob.Ps.Streams.Error | Select-Object -First 5)) { $finalLog += "ERRO (execução): $($er.ToString())" }
+        if ($finalLog.Count -gt 0) { Add-AZLogBatch $finalLog }
         $script:progressTimer.Stop()
         $anyTaskFailed = $script:jobComplete -or ($script:executionJob.State -eq 'Failed')
         if ($script:jobReboot) { $script:rebootRequired = $true }
@@ -276,8 +281,8 @@ $script:progressTimer.Add_Tick({
             [System.Windows.Forms.MessageBox]::Show("Uma ou mais tarefas requerem que o computador seja reiniciado para aplicar as alterações.", "Reinicialização Necessária", "OK", "Warning")
         }
 
-        Remove-Job $script:executionJob -Force
-        $script:executionJob = $null
+        Stop-AZExecution
+        $script:uiBeat.Activity = ""
     }
 })
 
@@ -299,7 +304,8 @@ $form.Add_FormClosing({
 
     # Limpeza de recursos: timers, jobs pendentes e o arquivo de log
     foreach ($t in @($script:progressTimer, $script:initialScanTimer)) { if ($t) { try { $t.Stop(); $t.Dispose() } catch {} } }
-    if ($script:executionJob) { try { Stop-Job $script:executionJob -ErrorAction SilentlyContinue; Remove-Job $script:executionJob -Force -ErrorAction SilentlyContinue } catch {} }
+    if ($script:executionJob) { Stop-AZExecution }
+    try { $script:uiBeatTimer.Stop(); $script:uiBeat.Quit = $true; if ($script:uiWatchdog) { $script:uiWatchdog.Dispose() } } catch {}
     if ($script:logWriter) { try { $script:logWriter.Flush(); $script:logWriter.Dispose() } catch {}; $script:logWriter = $null }
 })
 
@@ -463,6 +469,7 @@ $featuresSearchBox.Add_TextChanged({
 $script:manualHintShown = @{}
 $tabControl.Add_SelectedIndexChanged({
     $currentTabName = $tabControl.SelectedTab.Text
+    $script:uiBeat.Activity = "aba: $currentTabName"
     
     # Controle dos botoes de execucao (Run Current)
     $runnableTabs = @("Sistema e Manutenção", "Recursos do Windows (Beta)", "Personalização (Beta)", "Softwares", "Otimização e Bloatware", "Endpoint Security")

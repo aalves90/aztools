@@ -427,6 +427,54 @@ $script:consoleMirror = [bool]$env:AZTOOLS_DEBUG
 $script:jobMsgQueue = New-Object System.Collections.Generic.Queue[string]
 $script:jobComplete = $false; $script:jobReboot = $false
 
+function Read-AZExecutionQueue {
+    # Passa as mensagens da execucao em segundo plano (ConcurrentQueue) para a fila local da janela
+    $q = $script:executionJob.Queue; if (-not $q) { return }
+    $m = $null
+    while ($q.TryDequeue([ref]$m)) { $script:jobMsgQueue.Enqueue("$m") }
+}
+
+function Stop-AZExecution {
+    $j = $script:executionJob; $script:executionJob = $null
+    if (-not $j) { return }
+    try { if (-not $j.Handle.IsCompleted) { [void]$j.Ps.BeginStop($null, $null) } else { $j.Ps.Dispose(); $j.Runspace.Dispose() } } catch { }
+}
+
+# --- Vigia da janela: registra em ui-stalls.log quando a interface fica sem responder (para diagnosticar travamentos) ---
+$script:uiBeat = [hashtable]::Synchronized(@{ Beat = [DateTime]::UtcNow.Ticks; Activity = ""; Quit = $false })
+$script:uiBeatTimer = New-Object System.Windows.Forms.Timer
+$script:uiBeatTimer.Interval = 500
+$script:uiBeatTimer.Add_Tick({ $script:uiBeat.Beat = [DateTime]::UtcNow.Ticks })
+$script:uiWatchdog = $null
+function Start-AZUiWatchdog {
+    try {
+        $logDir = Join-Path $env:LOCALAPPDATA "AZTools\Logs"
+        New-Item -Path $logDir -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+        $script:uiBeatTimer.Start()
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            param($beat, $logFile, $procId)
+            $reported = $false; $since = $null
+            while (-not $beat.Quit) {
+                Start-Sleep -Milliseconds 1000
+                $age = ([DateTime]::UtcNow.Ticks - $beat.Beat) / 1e7
+                if ($age -gt 4 -and -not $reported) {
+                    $reported = $true; $since = Get-Date
+                    $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
+                    $kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$procId" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ','
+                    $line = "{0:yyyy-MM-dd HH:mm:ss}  JANELA SEM RESPOSTA ha {1:N1}s | atividade: {2} | CPU {3:N0}s | memoria {4:N0} MB | processos filhos: {5}" -f (Get-Date), $age, $beat.Activity, $p.CPU, ($p.WorkingSet64 / 1MB), $kids
+                    try { Add-Content -Path $logFile -Value $line -Encoding UTF8 } catch { }
+                } elseif ($age -lt 1.5 -and $reported) {
+                    $reported = $false
+                    try { Add-Content -Path $logFile -Value ("{0:yyyy-MM-dd HH:mm:ss}  janela voltou a responder apos ~{1:N0}s (atividade: {2})" -f (Get-Date), ((Get-Date) - $since).TotalSeconds, $beat.Activity) -Encoding UTF8 } catch { }
+                }
+            }
+        }).AddArgument($script:uiBeat).AddArgument((Join-Path $logDir "ui-stalls.log")).AddArgument($PID)
+        [void]$ps.BeginInvoke()
+        $script:uiWatchdog = $ps
+    } catch { }
+}
+
 function Add-AZLogBatch([string[]]$Messages) {
     # Grava varias linhas de uma vez (um AppendText e um ScrollToCaret) - evita travar a janela com rajadas de log
     if (-not $Messages -or $Messages.Count -eq 0) { return }
@@ -657,7 +705,7 @@ function Hide-LoadingOverlay {
 
 function Run-Task($description, $action) {
     $uiBusy = [bool]$script:isUiThread     # false dentro dos jobs (nao ha janela)
-    if ($uiBusy) { Enter-AZUiBusy }
+    if ($uiBusy) { Enter-AZUiBusy; $script:uiBeat.Activity = "tarefa na janela: $description" }
     try {
         Update-Status ">> Iniciando: $description..."
         try {
@@ -691,7 +739,7 @@ function Run-Task($description, $action) {
             Update-Status $errorDetails
             throw
         }
-    } finally { if ($uiBusy) { Exit-AZUiBusy } }
+    } finally { if ($uiBusy) { Exit-AZUiBusy; $script:uiBeat.Activity = "" } }
 }
 
 function Confirm-Action($message, $title = "Confirmação") {

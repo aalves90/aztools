@@ -18,6 +18,7 @@ $form.Add_Shown({
     try { $toolTipAccess.SetToolTip($titleLabel, $script:appVersionInfo) } catch { }
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
     Start-AZUpdateCheck  # confere se ha versao nova do proprio AZTools
+    Start-AZUiWatchdog   # registra travamentos da janela em Logs\ui-stalls.log
     
     # Logo e favicon (personalizados no Configurador, ou o logo padrao online)
     Set-AZLogo

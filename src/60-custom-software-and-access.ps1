@@ -1112,45 +1112,62 @@ function Start-Execution {
 
     $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Start-AZTeamsApp', 'Backup-AZTeamsBackgrounds', 'Get-AZMissingTeamsBackgrounds', 'Restore-AZTeamsBackgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Get-AZWindowsVersionInfo', 'Show-WindowsUpdateStatus', 'Test-DirectoryIntegration', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache', 'Invoke-NativeCapture', 'Install-CustomUrlApp', 'ConvertTo-PSLiteral' )
 
+    # Funcoes copiadas como TEXTO (cada runspace tem o proprio estado de sessao; scriptblocks do runspace da janela nao podem ser usados la)
     $functionDefinitions = @{}
-    $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = (Get-Content "function:$_") } }   
-    
+    $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = "$((Get-Content "function:$_") -join "`n")" } }
+
+    # Tarefas tambem como texto
+    $taskList = @($backgroundTasksToRun | ForEach-Object {
+        $def = $_.Definition
+        if ($def -is [hashtable]) { @{ Name = "$($_.Name)"; Definition = @{ Action = "$($def.Action)" } } } else { @{ Name = "$($_.Name)"; Definition = "$def" } }
+    })
+
+    # Executa em um RUNSPACE no proprio processo (antes: Start-Job). Sem processo novo (~1 s travando a janela), sem
+    # serializacao de saida via Receive-Job e sem a ponte de host (progresso/prompts) que podia prender a janela.
     $sb = {
-        param($tasks, $functions, $stopOnFailFlag)
+        param($tasks, $functions, $stopOnFailFlag, $cfg, $q)
         foreach ($funcName in $functions.Keys) { Set-Item -Path "Function:\$funcName" -Value $functions[$funcName] }
         $ProgressPreference = 'SilentlyContinue'; $ConfirmPreference = 'None'
-        function Update-Status($message) { Write-Output "LOG:$message" }
-        
+        function Update-Status($message) { $q.Enqueue("LOG:$message") }
+
         $script:taskResults = [ordered]@{}
         $script:rebootRequired = $false
-        $script:config = $using:script:config
+        $script:config = $cfg
 
         $total = $tasks.Count; $c = 0; $failed = $false
         foreach ($task in $tasks) {
-            Write-Output ("TASKSTART:{0}:{1}:{2}" -f ($c + 1), $total, $task.Name)
+            $q.Enqueue(("TASKSTART:{0}:{1}:{2}" -f ($c + 1), $total, $task.Name))
             try {
                 $action = if ($task.Definition -is [hashtable]) { $task.Definition.Action } else { $task.Definition }
                 Run-Task -description $task.Name -action $action
             } catch {
                 $failed = $true
-                $errorMessage = "ERRO FATAL NA TAREFA '$($task.Name)': $($_.Exception.ToString())"
-                Write-Output "LOG:$errorMessage"
+                $q.Enqueue("LOG:ERRO FATAL NA TAREFA '$($task.Name)': $($_.Exception.ToString())")
                 if ($stopOnFailFlag) {
-                    Write-Output "LOG:--- Execução interrompida devido a opção 'Parar na primeira falha' ---"
+                    $q.Enqueue("LOG:--- Execução interrompida devido à opção 'Parar na primeira falha' ---")
                     break
                 }
             }
             $c++; $p = [int](($c / $total) * 100)
-            Write-Output ("PROGRESS:{0}:{1}" -f $p, $task.Name)
+            $q.Enqueue(("PROGRESS:{0}:{1}" -f $p, $task.Name))
         }
-        Write-Output "REBOOT_REQUIRED:$($script:rebootRequired)"
-        Write-Output "COMPLETE:$failed"
+        $q.Enqueue("REBOOT_REQUIRED:$($script:rebootRequired)")
+        $q.Enqueue("COMPLETE:$failed")
     }
 
-    $args = @( $backgroundTasksToRun, $functionDefinitions, $stopOnFail )
-    $script:executionJob = Start-Job -ScriptBlock $sb -ArgumentList $args
+    $q = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
+    $rs.Open()
+    $ps = [powershell]::Create(); $ps.Runspace = $rs
+    [void]$ps.AddScript($sb.ToString()).AddArgument($taskList).AddArgument($functionDefinitions).AddArgument([bool]$stopOnFail).AddArgument($script:config).AddArgument($q)
+    $handle = $ps.BeginInvoke()
+    $job = [pscustomobject]@{ Ps = $ps; Runspace = $rs; Handle = $handle; Queue = $q }
+    Add-Member -InputObject $job -MemberType ScriptProperty -Name State -Value { if (-not $this.Handle.IsCompleted) { 'Running' } elseif ($this.Ps.InvocationStateInfo.State -eq 'Failed') { 'Failed' } else { 'Completed' } }
+    $script:executionJob = $job
+    $script:uiBeat.Activity = "executando tarefas em segundo plano ($($backgroundTasksToRun.Count))"
     $script:progressTimer.Start()
-}          
+}
 function Clean-OrphanedRegistryEntries {
     Run-Task "Limpeza de Desinstaladores Órfãos do Registro" {
         Update-Status "... Verificando Desinstaladores Órfãos no Registro do Windows..."

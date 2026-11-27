@@ -630,6 +630,45 @@ function Add-TeamsBackgroundImage {
     } finally { $src.Dispose(); $ms.Dispose() }
 }
 
+# --- Protecao dos fundos que a pessoa ja tinha no Teams: backup antes, conferencia depois e restauracao ---
+function Backup-AZTeamsBackgrounds($Targets) {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $root = Join-Path $env:LOCALAPPDATA "AZTools\TeamsBackgroundsBackup"
+    $dir = Join-Path $root $stamp
+    $items = New-Object System.Collections.Generic.List[object]
+    $idx = 0
+    foreach ($tg in @($Targets)) {
+        $idx++
+        if (-not (Test-Path -LiteralPath $tg)) { continue }
+        $existing = @(Get-ChildItem -LiteralPath $tg -File -Force -ErrorAction SilentlyContinue)
+        if ($existing.Count -eq 0) { continue }
+        $dest = Join-Path $dir "t$idx"
+        New-Item -Path $dest -ItemType Directory -Force | Out-Null
+        foreach ($f in $existing) {
+            Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+            $items.Add(@{ Target = $tg; Name = $f.Name; Backup = (Join-Path $dest $f.Name) })
+        }
+    }
+    try { Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -Skip 5 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue } catch { }   # guarda os 5 backups mais recentes
+    return @{ Dir = $dir; Items = $items.ToArray() }
+}
+
+function Get-AZMissingTeamsBackgrounds($Backup) {
+    return @(@($Backup.Items) | Where-Object { -not (Test-Path -LiteralPath (Join-Path $_.Target $_.Name)) })
+}
+
+function Restore-AZTeamsBackgrounds($Missing) {
+    $n = 0
+    foreach ($m in @($Missing)) {
+        try {
+            if (-not (Test-Path -LiteralPath $m.Target)) { New-Item -Path $m.Target -ItemType Directory -Force | Out-Null }
+            Copy-Item -LiteralPath $m.Backup -Destination (Join-Path $m.Target $m.Name) -Force
+            $n++
+        } catch { Update-Status "ERRO ao restaurar '$($m.Name)': $($_.Exception.Message)" }
+    }
+    return $n
+}
+
 function Start-AZTeamsApp {
     # Reabre o Teams pelo shell do usuario (explorer): o Teams NAO deve rodar elevado como o AZTools.
     param([bool]$New, [bool]$Classic)
@@ -725,6 +764,12 @@ function Configure-Teams-Backgrounds {
         foreach ($s in $script:teamsStreams) { try { $s.Dispose() } catch {} }
         if ($res -ne [System.Windows.Forms.DialogResult]::OK -or $selected.Count -eq 0) { return "CANCELADO" }
 
+        # --- Backup dos fundos que a pessoa JA tem (nada e apagado; so adicionamos arquivos novos) ---
+        $backup = Backup-AZTeamsBackgrounds $targets
+        $preexisting = @($backup.Items).Count
+        if ($preexisting -gt 0) { Update-Status "Backup dos $preexisting arquivo(s) de fundo ja existentes em: $($backup.Dir)" }
+        $restored = 0; $lostAfterRestart = 0
+
         # --- Fechar o Teams SO se estiver aberto (e obrigatorio para ele recarregar os fundos); sera reaberto no final ---
         $ranNew = [bool](Get-Process -Name ms-teams, msteams -ErrorAction SilentlyContinue)
         $ranClassic = [bool](Get-Process -Name Teams -ErrorAction SilentlyContinue)
@@ -754,9 +799,38 @@ function Configure-Teams-Backgrounds {
             } catch { $failed.Add($s.Name); Update-Status "ERRO: falha ao instalar '$($s.Name)': $($_.Exception.Message.Trim())" }
         }
         Hide-LoadingOverlay
+        # Conferencia 1: tudo que ja existia continua la depois da copia?
+        $missNow = Get-AZMissingTeamsBackgrounds $backup
+        if ($missNow.Count -gt 0) { $restored += Restore-AZTeamsBackgrounds $missNow; Update-Status "AVISO: $($missNow.Count) fundo(s) anterior(es) sumiram durante a copia; restaurados do backup." }
         if ($closedTeams) { Start-AZTeamsApp -New $ranNew -Classic $ranClassic; $closedTeams = $false; $reopened = $true }
+        # Conferencia 2: o Teams ao reabrir pode reorganizar a pasta. Acompanha por ate 35 s e oferece restaurar o que sumir.
+        if ($reopened -and $preexisting -gt 0) {
+            Show-LoadingOverlay -Message "Verificando se o Teams manteve seus fundos anteriores..."
+            $vsw = [System.Diagnostics.Stopwatch]::StartNew(); $miss = @()
+            while ($vsw.Elapsed.TotalSeconds -lt 35) {
+                [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 500
+                $miss = Get-AZMissingTeamsBackgrounds $backup
+                if ($miss.Count -gt 0) { break }
+            }
+            Hide-LoadingOverlay
+            if ($miss.Count -gt 0) {
+                $lostAfterRestart = $miss.Count
+                Update-Status "AVISO: o Teams removeu $($miss.Count) fundo(s) anterior(es) ao reabrir."
+                if (Confirm-Action "O Teams removeu $($miss.Count) fundo(s) que a pessoa ja tinha ao reabrir.`n`nRestaurar agora a partir do backup?`n($($backup.Dir))") {
+                    Stop-Process-AndWait -processName "msteams"; Stop-Process-AndWait -processName "ms-teams"; Stop-Process-AndWait -processName "Teams"
+                    $restored += Restore-AZTeamsBackgrounds $miss
+                    Start-AZTeamsApp -New $ranNew -Classic $ranClassic
+                    Update-Status "Fundos restaurados do backup: $restored."
+                }
+            }
+        }
         $resumo = "Fundos do Teams: $okCount de $($selected.Count) instalado(s) e verificado(s) em:`n" + (($targets | ForEach-Object { "- $_" }) -join "`n")
         if ($failed.Count -gt 0) { $resumo += "`n`nFalharam: $($failed -join ', ')" }
+        if ($preexisting -gt 0) {
+            $kept = $preexisting - $lostAfterRestart + $restored
+            $resumo += "`n`nFundos que a pessoa ja tinha: $preexisting (todos mantidos; backup em $($backup.Dir))."
+            if ($lostAfterRestart -gt 0) { $resumo += "`nO Teams removeu $lostAfterRestart ao reabrir; restaurados do backup: $restored." }
+        }
         if ($reopened) { $resumo += "`n`nO Teams foi fechado e reaberto automaticamente." }
         if ($okCount -gt 0) { $resumo += "`n`nNo Teams: Efeitos de fundo > as imagens aparecem entre as personalizadas." }
         Update-Status ($resumo -replace "`n", " | ")

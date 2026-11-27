@@ -20,6 +20,9 @@ $config = @{
     HashName        = "AZTools-main.ps1.sha256"
 }
 
+# Desempenho: sem a barra de progresso, o download no PowerShell 5.1 e muito mais rapido
+$ProgressPreference = 'SilentlyContinue'
+
 # TLS 1.2 (necessario em Windows/PowerShell 5.1 mais antigos)
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 

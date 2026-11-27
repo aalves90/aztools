@@ -357,6 +357,8 @@ $script:config = @{
 # --- PREPARACAO DO AMBIENTE ---
 # Forca o uso do protocolo TLS 1.2 para todas as conexoes web
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+# Desempenho: a barra de progresso do PowerShell 5.1 torna Invoke-WebRequest/Install-Module muito mais lentos
+$ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName Microsoft.VisualBasic, System.Windows.Forms, System.Drawing, System.Web, System.Collections
@@ -488,7 +490,17 @@ function Get-AZDefaultSettings {
         StartWithWindows = $false
         SoundsEnabled = $true
         SoundOpen = "None"; SoundStart = "System:Asterisk"; SoundSuccess = "System:Asterisk"; SoundError = "System:Hand"
+        Layout = "Classico"
+        CustomApps = @()
     }
+}
+
+# Modelos de layout disponiveis (nome -> descricao exibida no Configurador)
+$script:layoutModels = [ordered]@{
+    "Classico"                 = "Abas no topo e log de execucao embaixo (layout original)."
+    "Log Lateral"              = "Abas ocupam a area principal e o log fica em uma coluna a direita."
+    "Log Compacto"             = "Abas ocupam quase toda a janela; o log vira uma faixa baixa embaixo."
+    "Abas Laterais"            = "Menu de abas na lateral esquerda, com o log em faixa embaixo."
 }
 
 function Load-AZSettings {
@@ -500,7 +512,21 @@ function Load-AZSettings {
                 if ($null -ne $json.PSObject.Properties[$k]) { $s[$k] = $json.$k }
             }
         }
-    } catch { Write-Host "AVISO: nao foi possivel ler settings.json: $($_.Exception.Message)" -ForegroundColor Yellow }
+    } catch {
+        Write-Host "AVISO: nao foi possivel ler settings.json: $($_.Exception.Message)" -ForegroundColor Yellow
+        # Arquivo corrompido: guarda uma copia para diagnostico e segue com os padroes
+        try { Copy-Item -LiteralPath $script:settingsFile -Destination "$($script:settingsFile).corrompido" -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    # Normaliza CustomApps (JSON -> lista de hashtables validadas)
+    $normalized = New-Object System.Collections.Generic.List[object]
+    foreach ($ca in @($s.CustomApps)) {
+        if ($null -eq $ca) { continue }
+        $h = @{}
+        foreach ($p in $ca.PSObject.Properties) { $h[$p.Name] = $p.Value }
+        if ($h.Name -and $h.Kind -in @('choco', 'url', 'web')) { $normalized.Add($h) }
+    }
+    $s.CustomApps = $normalized.ToArray()
+    if (-not $script:layoutModels.Contains("$($s.Layout)")) { $s.Layout = "Classico" }
     # Valida cores (hex #RRGGBB); valor invalido volta ao padrao
     $def = Get-AZDefaultSettings
     foreach ($c in 'FormBackground','ControlBackground','ControlBorder','Foreground','Accent') {
@@ -512,8 +538,15 @@ function Load-AZSettings {
 function Save-AZSettings {
     try {
         if (-not (Test-Path -LiteralPath $script:settingsDir)) { New-Item -Path $script:settingsDir -ItemType Directory -Force | Out-Null }
-        $json = ([pscustomobject]$script:settings) | ConvertTo-Json
-        [System.IO.File]::WriteAllText($script:settingsFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+        $json = ([pscustomobject]$script:settings) | ConvertTo-Json -Depth 6
+        # Escrita atomica: grava em arquivo temporario e troca, evitando settings.json truncado se o processo for interrompido
+        $tmp = "$($script:settingsFile).tmp"
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $script:settingsFile) {
+            $bak = "$($script:settingsFile).bak"
+            [System.IO.File]::Replace($tmp, $script:settingsFile, $bak)   # backup nao pode ser $null (vira caminho vazio e falha)
+            Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+        } else { [System.IO.File]::Move($tmp, $script:settingsFile) }
         return $true
     } catch {
         Update-Status "ERRO ao salvar configuracoes: $($_.Exception.Message)"
@@ -599,6 +632,49 @@ function Apply-AZTheme {
     $form.Refresh()
 }
 
+function Apply-AZLayout {
+    # Aplica o modelo de layout escolhido (reposiciona abas e log) sem recriar controles
+    if (-not $form -or -not $tabControl -or -not $statusGroup -or -not $mainAreaPanel) { return }
+    $name = "$($script:settings.Layout)"
+    $form.SuspendLayout(); $mainAreaPanel.SuspendLayout()
+    try {
+        # Estado base (Classico)
+        $tabControl.Alignment = 'Top'
+        $tabControl.SizeMode = 'Normal'
+        $tabControl.DrawMode = 'Normal'
+        $tabControl.ItemSize = New-Object System.Drawing.Size(0, 0)
+        switch ($name) {
+            "Log Lateral" {
+                $tabControl.Dock = 'Fill'
+                $statusGroup.Dock = 'Right'; $statusGroup.Width = 380
+                $mainAreaPanel.Controls.SetChildIndex($tabControl, 0)   # controle Fill precisa ser o ultimo a ser encaixado
+            }
+            "Log Compacto" {
+                $tabControl.Dock = 'Fill'
+                $statusGroup.Dock = 'Bottom'; $statusGroup.Height = 130
+                $mainAreaPanel.Controls.SetChildIndex($tabControl, 0)
+            }
+            "Abas Laterais" {
+                $tabControl.Alignment = 'Left'
+                $tabControl.SizeMode = 'Fixed'
+                $tabControl.ItemSize = New-Object System.Drawing.Size(42, 190)
+                $tabControl.DrawMode = 'OwnerDrawFixed'
+                $tabControl.Dock = 'Fill'
+                $statusGroup.Dock = 'Bottom'; $statusGroup.Height = 150
+                $mainAreaPanel.Controls.SetChildIndex($tabControl, 0)
+            }
+            default {
+                $tabControl.Dock = 'Top'; $tabControl.Height = 400
+                $statusGroup.Dock = 'Fill'
+                $mainAreaPanel.Controls.SetChildIndex($statusGroup, 0)
+            }
+        }
+    } finally {
+        $mainAreaPanel.ResumeLayout($true); $form.ResumeLayout($true)
+    }
+    $tabControl.Invalidate()
+}
+
 # --- Sons de execucao ---
 function Play-AZSound([string]$EventName, [string]$SpecOverride = "", [switch]$Force) {
     # EventName: Open | Start | Success | Error. -SpecOverride/-Force: usados pelo botao "Testar" do configurador
@@ -646,6 +722,7 @@ function Set-AZStartup([bool]$Enable) {
 # AZTools - stub de inicializacao (gerado pelo AZTools)
 $base  = '__BASE__'
 $local = '__LOCAL__'
+$ProgressPreference = 'SilentlyContinue'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 $run = $local
 $dir = Join-Path $env:ProgramData ('AZTools\run\' + [guid]::NewGuid().ToString('N'))
@@ -708,24 +785,26 @@ $script:cachedWindowsFeatures = $null
 $script:listViewSortState = @{}
 
 # --- Configuracao do Log ---
-$logFile = Join-Path -Path (Split-Path $MyInvocation.MyCommand.Definition) -ChildPath "AZTools-Install-Log_$($script:hostname).txt"
+# O log fica em %LOCALAPPDATA%\AZTools\Logs (a pasta do script pode ser temporaria e apagada pelo launcher).
+# Escrita direta e em-processo (StreamWriter com AutoFlush): o antigo Start-Job nao recebia as mensagens
+# (a fila era serializada para outro processo) e custava um powershell.exe a mais. Falha de log nao encerra o app.
+$script:logWriter = $null
+$logDir  = Join-Path $env:LOCALAPPDATA "AZTools\Logs"
+$logFile = Join-Path $logDir "AZTools-Install-Log_$($script:hostname).txt"
 try {
-"--- Log de Execucao AZTools v2 - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ---" | Out-File -FilePath $logFile -Encoding utf8 -Append} catch {
-    [System.Windows.Forms.MessageBox]::Show("ERRO CRITICO: Nao foi possivel criar o arquivo de log em '$logFile'. Verifique as permissoes da pasta.", "Erro de Log", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
-    exit
-}
-
-$script:logJob = Start-Job -ScriptBlock {
-    param($logQueue, $logFile, $stopSignal)
-    while (-not $stopSignal.Value) {
-        $message = $null
-        if ($logQueue.TryDequeue([ref]$message)) {
-            try { Add-Content -Path $logFile -Value $message -Encoding utf8 } catch {}
-        } else {
-            Start-Sleep -Milliseconds 100
-        }
+    if (-not (Test-Path -LiteralPath $logDir)) { New-Item -Path $logDir -ItemType Directory -Force | Out-Null }
+    # Rotacao simples: acima de 2 MB guarda uma copia .old e recomeca
+    if ((Test-Path -LiteralPath $logFile) -and ((Get-Item -LiteralPath $logFile).Length -gt 2MB)) {
+        Move-Item -LiteralPath $logFile -Destination "$logFile.old" -Force -ErrorAction SilentlyContinue
     }
-} -ArgumentList $script:logQueue, $logFile, ([ref]$script:stopLogJob)
+    $fs = New-Object System.IO.FileStream($logFile, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+    $script:logWriter = New-Object System.IO.StreamWriter($fs, (New-Object System.Text.UTF8Encoding($false)))
+    $script:logWriter.AutoFlush = $true
+    $script:logWriter.WriteLine("--- Log de Execucao AZTools - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ---")
+} catch {
+    Write-Host "AVISO: log em arquivo desativado ($($_.Exception.Message))." -ForegroundColor Yellow
+    $script:logWriter = $null
+}
 
 
 # #############################################################################
@@ -1029,17 +1108,21 @@ function Update-Status($message) {
     Write-Host $logLine -ForegroundColor Cyan
     # ---------------------------------------------
 
-    if ($form.IsHandleCreated) {
-        $form.Invoke([Action]{
-            if ($statusBox.Lines.Count -gt 500) {
-                $statusBox.Select(0, $statusBox.GetFirstCharIndexFromLine(1))
-                $statusBox.SelectedText = ""
+    try {
+        if ($form -and $form.IsHandleCreated -and -not $form.IsDisposed) {
+            $append = [Action]{
+                # TextLength e O(1); Lines.Count percorre o texto inteiro a cada mensagem
+                if ($statusBox.TextLength -gt 60000) {
+                    $statusBox.Select(0, $statusBox.GetFirstCharIndexFromLine($statusBox.GetLineFromCharIndex(30000) + 1))
+                    $statusBox.SelectedText = ""
+                }
+                $statusBox.AppendText("$logLine`r`n")
+                $statusBox.ScrollToCaret()
             }
-            $statusBox.AppendText("$logLine`r`n")
-            $statusBox.ScrollToCaret()
-        })
-    }
-    $script:logQueue.Enqueue($logLine)
+            if ($form.InvokeRequired) { $form.Invoke($append) } else { & $append }
+        }
+    } catch { }   # janela fechando: nao deve derrubar a tarefa
+    if ($script:logWriter) { try { $script:logWriter.WriteLine($logLine) } catch { } }
 }
 
 function Show-LoadingOverlay {
@@ -1248,8 +1331,18 @@ function Gerenciar-Explorer {
 }
 
 function Test-NetConnectionSafe($hostname = "8.8.8.8") {
-    if (-not (Test-Connection -ComputerName $hostname -Count 1 -Quiet)) {
-        throw "Sem conexao com a internet ou o host '$hostname' nao esta alcancavel."
+    # Teste por TCP 443 (HTTPS): o ping (ICMP) e bloqueado em muitas redes corporativas e gerava falso "sem internet".
+    $targets = @("github.com", "community.chocolatey.org", "1.1.1.1")
+    foreach ($t in $targets) {
+        $client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $iar = $client.BeginConnect($t, 443, $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(3000, $false) -and $client.Connected) { $client.EndConnect($iar); return }
+        } catch { } finally { $client.Close() }
+    }
+    # Ultimo recurso: ping no host informado
+    if (-not (Test-Connection -ComputerName $hostname -Count 1 -Quiet -ErrorAction SilentlyContinue)) {
+        throw "Sem conexao com a internet (HTTPS e ping falharam)."
     }
 }
 
@@ -1885,6 +1978,9 @@ function Install-App($appInfo) {
     Test-NetConnectionSafe
     Update-Status "--> Executando: choco install $($appInfo.ChocoPackage)..."
     & "$env:ProgramData\chocolatey\bin\choco.exe" install $appInfo.ChocoPackage -y
+    # Antes a falha do choco passava como "sucesso": agora o codigo de saida e verificado (1641/3010 = ok, reinicio pendente)
+    if ($LASTEXITCODE -in @(1641, 3010)) { $script:rebootRequired = $true }
+    elseif ($LASTEXITCODE -ne 0) { throw "A instalacao de '$($appInfo.ChocoPackage)' falhou (codigo $LASTEXITCODE)." }
 
     if ($appInfo.Executable -and (-not [string]::IsNullOrEmpty($appInfo.Executable))) {
         Update-Status "--> Aguardando 5 segundos antes de tentar iniciar o aplicativo..."
@@ -2021,21 +2117,21 @@ function Get-DirectorySize-Formatted {
     param($InputObject)
     $totalSize = 0
     
-    # Funcao interna robusta para recursao segura
+    # Calculo iterativo (pilha) em vez de recursao de funcoes PowerShell: bem mais rapido em arvores grandes
+    # e nao segue junctions/symlinks (evita ciclos infinitos e contagem duplicada).
     function Get-Size-Recursive($targetPath) {
-        $sizeSum = 0
-        try {
-            $dirInfo = New-Object System.IO.DirectoryInfo($targetPath)
-            # EnumerateFiles e melhor que GetFiles pois nao carrega tudo na RAM
-            foreach ($file in $dirInfo.EnumerateFiles("*", [System.IO.SearchOption]::TopDirectoryOnly)) {
-                try { $sizeSum += $file.Length } catch {}
-            }
-            foreach ($dir in $dirInfo.EnumerateDirectories("*", [System.IO.SearchOption]::TopDirectoryOnly)) {
-                try { $sizeSum += Get-Size-Recursive -targetPath $dir.FullName } catch {}
-            }
-        } catch {
-            # Se a pasta raiz estiver bloqueada, retorna 0 sem quebrar o script
-            return 0
+        $sizeSum = [long]0
+        $stack = New-Object System.Collections.Generic.Stack[string]
+        $stack.Push($targetPath)
+        while ($stack.Count -gt 0) {
+            $current = $stack.Pop()
+            try {
+                $dirInfo = New-Object System.IO.DirectoryInfo($current)
+                foreach ($file in $dirInfo.EnumerateFiles()) { $sizeSum += $file.Length }
+                foreach ($dir in $dirInfo.EnumerateDirectories()) {
+                    if (-not ($dir.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $stack.Push($dir.FullName) }
+                }
+            } catch { }   # pasta bloqueada: ignora e segue
         }
         return $sizeSum
     }
@@ -2640,21 +2736,49 @@ function Reset-Winsock {
     $script:rebootRequired = $true
 }
 # --- Chocolatey: consultas de versao (usadas pela UI e por tarefas em segundo plano) ---
+function Invoke-NativeCapture {
+    # Executa um programa externo capturando a saida, SEM travar a interface e com TIMEOUT
+    # (um 'choco' preso por rede ruim nao congela mais o AZTools). Retorna {ExitCode, Lines}.
+    param([string]$FilePath, [string[]]$Arguments = @(), [int]$TimeoutSec = 180)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = (($Arguments | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $p.HasExited) {
+        if ($sw.Elapsed.TotalSeconds -gt $TimeoutSec) {
+            try { $p.Kill() } catch {}
+            throw "Tempo limite excedido ($TimeoutSec s) executando '$([System.IO.Path]::GetFileName($FilePath)) $($Arguments -join ' ')'."
+        }
+        try { [System.Windows.Forms.Application]::DoEvents() } catch {}   # em job nao ha formulario: ignora
+        Start-Sleep -Milliseconds 100
+    }
+    $p.WaitForExit()
+    return [pscustomobject]@{ ExitCode = $p.ExitCode; Lines = @($outTask.Result -split "\r?\n" | Where-Object { $_ -ne '' }) }
+}
+
 function Get-ChocoOutdatedList {
     # Retorna objetos {Name, Current, Available} dos pacotes com versao nova disponivel.
     $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
     if (-not (Test-Path $chocoExe)) { return @() }
-    $list = @()
+    $list = New-Object System.Collections.Generic.List[object]
     try {
-        $raw = & $chocoExe outdated -r --ignore-pinned 2>$null
-        foreach ($line in $raw) {
+        $r = Invoke-NativeCapture -FilePath $chocoExe -Arguments @('outdated', '-r', '--ignore-pinned') -TimeoutSec 240
+        foreach ($line in $r.Lines) {
             $parts = "$line".Split('|')
             if ($parts.Count -ge 3 -and $parts[0] -and $parts[1] -match '^\d') {
-                $list += [pscustomobject]@{ Name = $parts[0]; Current = $parts[1]; Available = $parts[2] }
+                $list.Add([pscustomobject]@{ Name = $parts[0]; Current = $parts[1]; Available = $parts[2] })
             }
         }
     } catch { Update-Status "AVISO: falha ao consultar 'choco outdated': $($_.Exception.Message)" }
-    return $list
+    return $list.ToArray()
 }
 
 function Get-ChocoInstalledMap {
@@ -2663,12 +2787,26 @@ function Get-ChocoInstalledMap {
     $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
     if (-not (Test-Path $chocoExe)) { return $map }
     try {
-        foreach ($line in (& $chocoExe list --local-only -r 2>$null)) {
+        $r = Invoke-NativeCapture -FilePath $chocoExe -Arguments @('list', '--local-only', '-r') -TimeoutSec 120
+        foreach ($line in $r.Lines) {
             $p = "$line".Split('|')
             if ($p.Count -ge 2 -and $p[0]) { $map[$p[0].ToLower()] = $p[1] }
         }
-    } catch {}
+    } catch { Update-Status "AVISO: falha ao listar pacotes do Chocolatey: $($_.Exception.Message)" }
     return $map
+}
+
+function Search-ChocoPackages {
+    # Busca pacotes no repositorio do Chocolatey (usada no dialogo "Adicionar Software")
+    param([string]$Term)
+    $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
+    if (-not (Test-Path $chocoExe)) { throw "Chocolatey nao esta instalado." }
+    if ($Term -notmatch '^[\w\.\- ]{2,60}$') { throw "Termo de busca invalido." }
+    $r = Invoke-NativeCapture -FilePath $chocoExe -Arguments @('search', $Term, '-r', '--limit-output', '--page-size', '25') -TimeoutSec 60
+    foreach ($line in $r.Lines) {
+        $p = "$line".Split('|')
+        if ($p.Count -ge 2 -and $p[0] -and $p[1] -match '^\d') { [pscustomobject]@{ Id = $p[0]; Version = $p[1] } }
+    }
 }
 
 function Report-ChocoUpdates {
@@ -2803,7 +2941,7 @@ function Update-RegisteredAppsList {
         Get-ChildItem -Path $p -ErrorAction SilentlyContinue | ForEach-Object {
             $key = $_; $name = $key.GetValue("DisplayName"); $uninstallString = $key.GetValue("UninstallString")
             if ((-not [string]::IsNullOrWhiteSpace($name)) -and (-not [string]::IsNullOrWhiteSpace($uninstallString)) -and ($key.GetValue("SystemComponent") -ne 1)) {
-                if (-not ($script:cachedInstalledApps.Keys -contains $name)) {
+                if (-not $script:cachedInstalledApps.Contains($name)) {
                     # Assumimos origem Windows por padrao para ser rapido
                     $script:cachedInstalledApps[$name] = [pscustomobject]@{ Name = $name; Version = $key.GetValue("DisplayVersion"); Publisher = $key.GetValue("Publisher"); UninstallString = $uninstallString; Origin = "Windows" }
                 }
@@ -2814,11 +2952,15 @@ function Update-RegisteredAppsList {
     # --- ETAPA 2: Varrer pacotes da Microsoft Store (Appx) ---
     Update-Status "... Verificando aplicativos da Microsoft Store..."
     try {
-        Get-AppxPackage -PackageTypeFilter Main | ForEach-Object {
+        # Filtra antes de ler o manifesto (caro): ignora pacotes de sistema, frameworks e nao removiveis.
+        # try/catch POR pacote: um manifesto com problema nao aborta mais a listagem inteira.
+        Get-AppxPackage -PackageTypeFilter Main | Where-Object { $_.SignatureKind -ne "System" -and -not $_.IsFramework -and -not $_.NonRemovable } | ForEach-Object {
             $app = $_
-            $displayName = (Get-AppxPackageManifest $app).Package.Properties.DisplayName
-            
-            if ($app.SignatureKind -ne "System" -and (-not [string]::IsNullOrWhiteSpace($displayName)) -and (-not ($script:cachedInstalledApps.Keys -contains $displayName))) {
+            $displayName = $null
+            try { $displayName = (Get-AppxPackageManifest $app).Package.Properties.DisplayName } catch { $displayName = $null }
+            if ([string]::IsNullOrWhiteSpace($displayName) -or $displayName -like 'ms-resource:*') { $displayName = $app.Name }
+
+            if ((-not [string]::IsNullOrWhiteSpace($displayName)) -and (-not $script:cachedInstalledApps.Contains($displayName))) {
                  $script:cachedInstalledApps[$displayName] = [pscustomobject]@{
                     Name            = $displayName
                     Version         = $app.Version
@@ -3758,57 +3900,328 @@ function Clean-SelectedRegistryIssues {
 
 
 function Populate-AppsTreeView {
-    $appsTreeView.Nodes.Clear()
     $appsTreeView.BeginUpdate()
+    try {
+        $appsTreeView.Nodes.Clear()
 
-    # Prepara um cache de nomes de apps ja instalados para consulta rapida
-    $installedAppsCache = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    if ($script:cachedInstalledApps) {
-        $script:cachedInstalledApps.Keys | ForEach-Object { $installedAppsCache.Add($_) | Out-Null }
-    }
+        # Lista de nomes instalados (registro/Store) para consulta rapida
+        $installedList = @()
+        if ($script:cachedInstalledApps) { $installedList = @($script:cachedInstalledApps.Keys) }
 
-    # Funcao auxiliar para criar e colorir os nos
-    function New-AppNode($appName, $categoryNode, $chocoPackage) {
-        $node = New-Object System.Windows.Forms.TreeNode("$appName")
-        $node.Tag = $appName   # nome original: usado para localizar a tarefa mesmo apos o texto ser anotado
-        $pkgKey = if ($chocoPackage) { "$chocoPackage".ToLower() } else { $null }
+        # Funcao auxiliar para criar e colorir os nos.
+        # Desempenho: regex criada UMA vez por app e laco com 'break' (antes: pipeline Where-Object por app).
+        # Lookarounds no lugar de \b: nomes como "Notepad++" passam a casar corretamente.
+        function New-AppNode($appName, $categoryNode, $chocoPackage, [bool]$isCustom = $false) {
+            $node = New-Object System.Windows.Forms.TreeNode("$appName")
+            $node.Tag = $appName   # nome original: usado para localizar a tarefa mesmo apos o texto ser anotado
+            $pkgKey = if ($chocoPackage) { "$chocoPackage".ToLower() } else { $null }
 
-        # Verifica se o app esta no cache de instalados (registro/Store) ou na lista do Chocolatey
-        $match = $installedAppsCache | Where-Object { $_ -match "\b$([regex]::Escape($appName))\b" } | Select-Object -First 1
-        $chocoVersion = if ($pkgKey -and $script:chocoInstalledMap -and $script:chocoInstalledMap.ContainsKey($pkgKey)) { $script:chocoInstalledMap[$pkgKey] } else { $null }
-        if ($match -or $chocoVersion) {
-            $node.Text += $(if ($chocoVersion) { " (Instalado v$chocoVersion)" } else { " (Instalado)" })
-            $node.ForeColor = [System.Drawing.Color]::LightGreen
-            $node.Checked = $false # Desmarca por padrao se ja estiver instalado
+            $match = $false
+            $rx = New-Object System.Text.RegularExpressions.Regex(("(?<!\w)" + [regex]::Escape($appName) + "(?!\w)"), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            foreach ($n in $installedList) { if ($rx.IsMatch($n)) { $match = $true; break } }
+            $chocoVersion = if ($pkgKey -and $script:chocoInstalledMap -and $script:chocoInstalledMap.ContainsKey($pkgKey)) { $script:chocoInstalledMap[$pkgKey] } else { $null }
+            if ($match -or $chocoVersion) {
+                $node.Text += $(if ($chocoVersion) { " (Instalado v$chocoVersion)" } else { " (Instalado)" })
+                $node.ForeColor = [System.Drawing.Color]::LightGreen
+                $node.Checked = $false # Desmarca por padrao se ja estiver instalado
+            }
+            # Nova versao disponivel segundo 'choco outdated'
+            if ($pkgKey -and $script:chocoOutdatedMap -and $script:chocoOutdatedMap.ContainsKey($pkgKey)) {
+                $node.Text += " -> NOVA VERSAO v$($script:chocoOutdatedMap[$pkgKey])"
+                $node.ForeColor = [System.Drawing.Color]::Orange
+            }
+            if ($isCustom) { $node.Text += " [personalizado]" }
+            $categoryNode.Nodes.Add($node) | Out-Null
         }
-        # Nova versao disponivel segundo 'choco outdated'
-        if ($pkgKey -and $script:chocoOutdatedMap -and $script:chocoOutdatedMap.ContainsKey($pkgKey)) {
-            $node.Text += " -> NOVA VERSAO v$($script:chocoOutdatedMap[$pkgKey])"
-            $node.ForeColor = [System.Drawing.Color]::Orange
-        }
-        $categoryNode.Nodes.Add($node) | Out-Null
-    }
 
-    # Cria as categorias da arvore
-    $recomm = New-Object System.Windows.Forms.TreeNode("Aplicativos Recomendados")
-    $optional = New-Object System.Windows.Forms.TreeNode("Aplicativos Opcionais")
-    $remoteAccess = New-Object System.Windows.Forms.TreeNode("Acessos Remotos") # NOVO No ADICIONADO
-    $shortcuts = New-Object System.Windows.Forms.TreeNode("Atalhos da Web")
-    
-    # Popula as categorias a partir da configuracao central
-    $script:config.RecommendedApps | ForEach-Object { New-AppNode -appName $_.Name -categoryNode $recomm -chocoPackage $_.ChocoPackage }
-    $script:config.OptionalApps | ForEach-Object { New-AppNode -appName $_.Name -categoryNode $optional -chocoPackage $_.ChocoPackage }
-    $script:config.RemoteAccessApps | ForEach-Object { New-AppNode -appName $_.Name -categoryNode $remoteAccess -chocoPackage $_.ChocoPackage } # POPULA O NOVO No
-    $script:config.WebShortcuts | ForEach-Object { $shortcuts.Nodes.Add("Criar Atalho: $($_.Name)") | Out-Null }
-    
-    # Adiciona as categorias preenchidas a arvore principal da interface
-    $appsTreeView.Nodes.AddRange(@($recomm, $optional, $remoteAccess, $shortcuts)) # ADICIONA O NOVO No AQUI
-    $appsTreeView.ExpandAll()
-    $appsTreeView.EndUpdate()
-	
-	if ($appsTreeView.Nodes.Count -gt 0) {
-    $appsTreeView.Nodes[0].EnsureVisible()
+        # Cria as categorias da arvore
+        $recomm = New-Object System.Windows.Forms.TreeNode("Aplicativos Recomendados")
+        $optional = New-Object System.Windows.Forms.TreeNode("Aplicativos Opcionais")
+        $remoteAccess = New-Object System.Windows.Forms.TreeNode("Acessos Remotos")
+        $shortcuts = New-Object System.Windows.Forms.TreeNode("Atalhos da Web")
+
+        # Popula as categorias a partir da configuracao central (inclui os itens personalizados)
+        foreach ($a in @($script:config.RecommendedApps)) { New-AppNode -appName $a.Name -categoryNode $recomm -chocoPackage $a.ChocoPackage -isCustom ([bool]$a.Custom) }
+        foreach ($a in @($script:config.OptionalApps))    { New-AppNode -appName $a.Name -categoryNode $optional -chocoPackage $a.ChocoPackage -isCustom ([bool]$a.Custom) }
+        foreach ($a in @($script:config.RemoteAccessApps)) { New-AppNode -appName $a.Name -categoryNode $remoteAccess -chocoPackage $a.ChocoPackage -isCustom ([bool]$a.Custom) }
+        foreach ($s in @($script:config.WebShortcuts)) {
+            $sn = New-Object System.Windows.Forms.TreeNode($(if ($s.Custom) { "Criar Atalho: $($s.Name) [personalizado]" } else { "Criar Atalho: $($s.Name)" }))
+            $sn.Tag = "Criar Atalho: $($s.Name)"
+            $shortcuts.Nodes.Add($sn) | Out-Null
+        }
+
+        $appsTreeView.Nodes.AddRange(@($recomm, $optional, $remoteAccess, $shortcuts))
+        $appsTreeView.ExpandAll()
+        if ($appsTreeView.Nodes.Count -gt 0) { $appsTreeView.Nodes[0].EnsureVisible() }
+    } finally {
+        $appsTreeView.EndUpdate()
+    }
 }
+
+# ===================================================================================
+# SOFTWARES PERSONALIZADOS: pacote Chocolatey, instalador por URL e atalho web
+# (salvos em settings.json > CustomApps; aparecem na arvore e rodam como os demais)
+# ===================================================================================
+function ConvertTo-PSLiteral([string]$s) { return "'" + ("$s" -replace "'", "''") + "'" }
+
+function Merge-AZCustomApps {
+    # Recria os itens personalizados dentro de $script:config (remove os antigos e adiciona os atuais)
+    $cfg = $script:config
+    foreach ($k in @('RecommendedApps', 'OptionalApps', 'RemoteAccessApps', 'WebShortcuts')) {
+        $cfg[$k] = @(@($cfg[$k]) | Where-Object { -not $_.Custom })
+    }
+    foreach ($ca in @($script:settings.CustomApps)) {
+        if ($ca.Kind -eq 'web') {
+            $cfg.WebShortcuts += @{ Name = "$($ca.Name)"; Url = "$($ca.Url)"; Custom = $true }
+        } else {
+            $entry = @{ Name = "$($ca.Name)"; ChocoPackage = "$($ca.ChocoPackage)"; Executable = "$($ca.Executable)"; Kind = "$($ca.Kind)"
+                        Url = "$($ca.Url)"; SilentArgs = "$($ca.SilentArgs)"; Sha256 = "$($ca.Sha256)"; Custom = $true }
+            $key = switch ("$($ca.Category)") { 'Recommended' { 'RecommendedApps' } 'Remote' { 'RemoteAccessApps' } default { 'OptionalApps' } }
+            $cfg[$key] += $entry
+        }
+    }
+}
+
+function Build-AppTasks {
+    # (Re)constroi as tarefas de instalacao/atalho a partir de $script:config.
+    # Valores de usuario entram no scriptblock como literais escapados (sem injecao de codigo).
+    $script:appTasks = [ordered]@{ "Instalar OneDrive" = { Install-OneDrive } }
+    $script:shortcutTasks = [ordered]@{ }
+    $defs = @($script:config.RecommendedApps) + @($script:config.OptionalApps) + @($script:config.RemoteAccessApps)
+    foreach ($app in $defs) {
+        $taskName = "$($app.Name)"
+        if ($script:appTasks.Contains($taskName)) { continue }
+        if ($app.ChocoPackage -eq "softphone-interno") {
+            $action = { Install-Softphone }
+        } elseif ($app.Kind -eq 'url') {
+            $action = [scriptblock]::Create("Install-CustomUrlApp -Name $(ConvertTo-PSLiteral $app.Name) -Url $(ConvertTo-PSLiteral $app.Url) -SilentArgs $(ConvertTo-PSLiteral $app.SilentArgs) -Sha256 $(ConvertTo-PSLiteral $app.Sha256) -Executable $(ConvertTo-PSLiteral $app.Executable)")
+        } else {
+            $exe = if ([string]::IsNullOrEmpty($app.Executable)) { "" } else { "$($app.Executable)" }
+            $action = [scriptblock]::Create("Install-App -appInfo @{Name=$(ConvertTo-PSLiteral $app.Name); ChocoPackage=$(ConvertTo-PSLiteral $app.ChocoPackage); Executable=$(ConvertTo-PSLiteral $exe)}")
+        }
+        $script:appTasks.Add($taskName, $action)
+    }
+    foreach ($sc in @($script:config.WebShortcuts)) {
+        $taskName = "Criar Atalho: $($sc.Name)"
+        if ($script:shortcutTasks.Contains($taskName)) { continue }
+        $script:shortcutTasks.Add($taskName, [scriptblock]::Create("Create-SingleWebShortcut -ShortcutName $(ConvertTo-PSLiteral $sc.Name)"))
+    }
+}
+
+function Refresh-AZSoftwareList {
+    Merge-AZCustomApps
+    Build-AppTasks
+    Populate-AppsTreeView
+}
+
+function Install-CustomUrlApp {
+    # Instalador (.exe/.msi) baixado de uma URL https, com SHA256 opcional e instalacao silenciosa.
+    param([string]$Name, [string]$Url, [string]$SilentArgs = "", [string]$Sha256 = "", [string]$Executable = "")
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') { throw "URL invalida (somente https): $Url" }
+    $fileName = [System.IO.Path]::GetFileName($uri.AbsolutePath)
+    if ($fileName -notmatch '^[\w\-. ()]+\.(exe|msi)$') { throw "A URL deve apontar diretamente para um arquivo .exe ou .msi." }
+    Test-NetConnectionSafe
+    $dir = Join-Path $env:TEMP ("AZTools_" + [guid]::NewGuid().ToString("N"))
+    New-Item -Path $dir -ItemType Directory -Force | Out-Null
+    $wc = $null
+    try {
+        $installer = Join-Path $dir $fileName
+        Update-Status "--> Baixando $Name..."
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        $wc.DownloadFile($Url, $installer)
+        if ($Sha256) {
+            $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $Sha256.ToLower()) { throw "SHA256 do instalador nao confere (esperado $Sha256, obtido $actual). Instalacao cancelada." }
+            Update-Status "--> Integridade verificada (SHA256 OK)."
+        } else {
+            Update-Status "AVISO: nenhum SHA256 informado; a integridade do instalador nao foi verificada."
+        }
+        Update-Status "--> Instalando $Name (silencioso)..."
+        if ($fileName -like '*.msi') {
+            $p = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$installer`" /qn /norestart $SilentArgs" -Wait -PassThru
+        } elseif ($SilentArgs) {
+            $p = Start-Process -FilePath $installer -ArgumentList $SilentArgs -Wait -PassThru
+        } else {
+            Update-Status "AVISO: sem argumentos silenciosos; o instalador pode exibir a interface."
+            $p = Start-Process -FilePath $installer -Wait -PassThru
+        }
+        if ($p.ExitCode -in @(1641, 3010)) { $script:rebootRequired = $true }
+        elseif ($p.ExitCode -ne 0) { throw "O instalador de '$Name' retornou o codigo $($p.ExitCode)." }
+        Update-Status "--> $Name instalado."
+        if ($Executable) {
+            $exePath = Find-ExecutablePath -ExecutableName $Executable | Select-Object -First 1
+            if ($exePath) { Start-Process -FilePath $exePath }
+        }
+    } finally {
+        if ($wc) { $wc.Dispose() }
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function New-AZUiLabel($text, $x, $y, $w = 150) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.Location = New-Object System.Drawing.Point($x, $y); $l.Size = New-Object System.Drawing.Size($w, 22); $l.TextAlign = "MiddleLeft"; return $l }
+function New-AZUiButton($text, $x, $y, $w = 90) { $b = New-Object System.Windows.Forms.Button; $b.Text = $text; $b.Location = New-Object System.Drawing.Point($x, $y); $b.Size = New-Object System.Drawing.Size($w, 26); return $b }
+
+function Show-AZAddSoftware {
+    $ui = @{}
+    $script:addUi = $ui
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Adicionar Software / Link"
+    $dlg.Size = New-Object System.Drawing.Size(580, 520)
+    $dlg.StartPosition = "CenterParent"; $dlg.FormBorderStyle = "FixedDialog"
+    $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false; $dlg.TopMost = $true
+    $ui.Dialog = $dlg
+
+    $dlg.Controls.Add((New-AZUiLabel "Tipo:" 15 15 110))
+    $ui.Kind = New-Object System.Windows.Forms.ComboBox; $ui.Kind.DropDownStyle = "DropDownList"; $ui.Kind.Location = New-Object System.Drawing.Point(130, 15); $ui.Kind.Width = 410
+    foreach ($i in @("Pacote Chocolatey", "Instalador por URL (.exe/.msi)", "Atalho Web (link)")) { [void]$ui.Kind.Items.Add($i) }
+    $dlg.Controls.Add($ui.Kind)
+
+    $dlg.Controls.Add((New-AZUiLabel "Nome:" 15 50 110))
+    $ui.Name = New-Object System.Windows.Forms.TextBox; $ui.Name.Location = New-Object System.Drawing.Point(130, 50); $ui.Name.Width = 410; $ui.Name.MaxLength = 60
+    $dlg.Controls.Add($ui.Name)
+
+    $ui.CatLabel = New-AZUiLabel "Categoria:" 15 85 110
+    $ui.Cat = New-Object System.Windows.Forms.ComboBox; $ui.Cat.DropDownStyle = "DropDownList"; $ui.Cat.Location = New-Object System.Drawing.Point(130, 85); $ui.Cat.Width = 410
+    foreach ($i in @("Aplicativos Recomendados", "Aplicativos Opcionais", "Acessos Remotos")) { [void]$ui.Cat.Items.Add($i) }
+    $dlg.Controls.AddRange(@($ui.CatLabel, $ui.Cat))
+
+    # --- Painel Chocolatey ---
+    $pChoco = New-Object System.Windows.Forms.Panel; $pChoco.Location = New-Object System.Drawing.Point(0, 120); $pChoco.Size = New-Object System.Drawing.Size(565, 190)
+    $pChoco.Controls.Add((New-AZUiLabel "ID do pacote:" 15 5 110))
+    $ui.ChocoId = New-Object System.Windows.Forms.TextBox; $ui.ChocoId.Location = New-Object System.Drawing.Point(130, 5); $ui.ChocoId.Width = 300; $ui.ChocoId.MaxLength = 100
+    $btnSearch = New-AZUiButton "Buscar..." 440 3 100
+    $ui.Results = New-Object System.Windows.Forms.ListBox; $ui.Results.Location = New-Object System.Drawing.Point(130, 38); $ui.Results.Size = New-Object System.Drawing.Size(410, 110)
+    $pChoco.Controls.Add((New-AZUiLabel "Resultados:" 15 38 110))
+    $lblHint = New-AZUiLabel "Digite o nome (ou parte) e clique em Buscar; selecione um resultado para preencher o ID." 130 152 410
+    $lblHint.Height = 34; $lblHint.TextAlign = "TopLeft"
+    $pChoco.Controls.AddRange(@($ui.ChocoId, $btnSearch, $ui.Results, $lblHint))
+
+    # --- Painel URL ---
+    $pUrl = New-Object System.Windows.Forms.Panel; $pUrl.Location = New-Object System.Drawing.Point(0, 120); $pUrl.Size = New-Object System.Drawing.Size(565, 190)
+    $pUrl.Controls.Add((New-AZUiLabel "URL (https):" 15 5 110))
+    $ui.Url = New-Object System.Windows.Forms.TextBox; $ui.Url.Location = New-Object System.Drawing.Point(130, 5); $ui.Url.Width = 410
+    $pUrl.Controls.Add((New-AZUiLabel "Args silenciosos:" 15 40 110))
+    $ui.Args = New-Object System.Windows.Forms.TextBox; $ui.Args.Location = New-Object System.Drawing.Point(130, 40); $ui.Args.Width = 410
+    $pUrl.Controls.Add((New-AZUiLabel "SHA256 (opcional):" 15 75 115))
+    $ui.Sha = New-Object System.Windows.Forms.TextBox; $ui.Sha.Location = New-Object System.Drawing.Point(130, 75); $ui.Sha.Width = 410; $ui.Sha.MaxLength = 64
+    $lblUrlHint = New-AZUiLabel "A URL deve apontar direto para um .exe ou .msi. Ex. de args: /S, /silent, /VERYSILENT. Para .msi, /qn e adicionado automaticamente. Informar o SHA256 e recomendado." 130 108 410
+    $lblUrlHint.Height = 60; $lblUrlHint.TextAlign = "TopLeft"
+    $pUrl.Controls.AddRange(@($ui.Url, $ui.Args, $ui.Sha, $lblUrlHint))
+
+    # --- Painel Web ---
+    $pWeb = New-Object System.Windows.Forms.Panel; $pWeb.Location = New-Object System.Drawing.Point(0, 120); $pWeb.Size = New-Object System.Drawing.Size(565, 190)
+    $pWeb.Controls.Add((New-AZUiLabel "Link (http/https):" 15 5 115))
+    $ui.WebUrl = New-Object System.Windows.Forms.TextBox; $ui.WebUrl.Location = New-Object System.Drawing.Point(130, 5); $ui.WebUrl.Width = 410
+    $lblWebHint = New-AZUiLabel "Cria um atalho na Area de Trabalho que abre o link no Microsoft Edge como aplicativo." 130 38 410
+    $lblWebHint.Height = 40; $lblWebHint.TextAlign = "TopLeft"
+    $pWeb.Controls.AddRange(@($ui.WebUrl, $lblWebHint))
+    $ui.PChoco = $pChoco; $ui.PUrl = $pUrl; $ui.PWeb = $pWeb
+    $dlg.Controls.AddRange(@($pChoco, $pUrl, $pWeb))
+
+    $ui.ExeLabel = New-AZUiLabel "Executavel (opcional):" 15 318 125
+    $ui.Exe = New-Object System.Windows.Forms.TextBox; $ui.Exe.Location = New-Object System.Drawing.Point(145, 318); $ui.Exe.Width = 395; $ui.Exe.MaxLength = 100
+    $ui.ExeHint = New-AZUiLabel "Se informado (ex.: app.exe), o programa e aberto apos a instalacao." 145 346 395
+    $dlg.Controls.AddRange(@($ui.ExeLabel, $ui.Exe, $ui.ExeHint))
+
+    $ui.Kind.Add_SelectedIndexChanged({
+        $k = "$($script:addUi.Kind.SelectedItem)"
+        $script:addUi.PChoco.Visible = ($k -eq "Pacote Chocolatey")
+        $script:addUi.PUrl.Visible   = ($k -like "Instalador*")
+        $script:addUi.PWeb.Visible   = ($k -like "Atalho*")
+        $isApp = -not ($k -like "Atalho*")
+        foreach ($c in @($script:addUi.Cat, $script:addUi.CatLabel, $script:addUi.Exe, $script:addUi.ExeLabel, $script:addUi.ExeHint)) { $c.Visible = $isApp }
+    })
+    $btnSearch.Add_Click({
+        $term = $script:addUi.Name.Text.Trim(); if ($term.Length -lt 2) { $term = $script:addUi.ChocoId.Text.Trim() }
+        $script:addUi.Results.Items.Clear()
+        $script:addUi.Dialog.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        try {
+            foreach ($r in @(Search-ChocoPackages -Term $term)) { [void]$script:addUi.Results.Items.Add("$($r.Id)  |  v$($r.Version)") }
+            if ($script:addUi.Results.Items.Count -eq 0) { [void]$script:addUi.Results.Items.Add("(nenhum resultado)") }
+        } catch { [System.Windows.Forms.MessageBox]::Show($script:addUi.Dialog, $_.Exception.Message, "Busca no Chocolatey", "OK", "Warning") | Out-Null }
+        finally { $script:addUi.Dialog.Cursor = [System.Windows.Forms.Cursors]::Default }
+    })
+    $ui.Results.Add_SelectedIndexChanged({
+        $sel = "$($script:addUi.Results.SelectedItem)"
+        if ($sel -and $sel -notlike '(nenhum*') {
+            $id = ($sel -split '\s+\|\s+')[0].Trim()
+            $script:addUi.ChocoId.Text = $id
+            if (-not $script:addUi.Name.Text.Trim()) { $script:addUi.Name.Text = $id }
+        }
+    })
+
+    $btnAdd = New-AZUiButton "Adicionar" 330 440 100
+    $btnCancel = New-AZUiButton "Cancelar" 440 440 100
+    $btnCancel.Add_Click({ $script:addUi.Dialog.Close() })
+    $btnAdd.Add_Click({
+        $u = $script:addUi
+        try {
+            $kindText = "$($u.Kind.SelectedItem)"
+            $kind = if ($kindText -eq "Pacote Chocolatey") { 'choco' } elseif ($kindText -like "Instalador*") { 'url' } else { 'web' }
+            $name = ($u.Name.Text -replace '[\x00-\x1F]', '').Trim()
+            if ($name.Length -lt 2) { throw "Informe um nome (minimo 2 caracteres)." }
+
+            # Nome unico entre apps (ou entre atalhos)
+            $existing = if ($kind -eq 'web') { @($script:config.WebShortcuts | ForEach-Object { $_.Name }) }
+                        else { @(@($script:config.RecommendedApps) + @($script:config.OptionalApps) + @($script:config.RemoteAccessApps) | ForEach-Object { $_.Name }) }
+            if ($existing -contains $name) { throw "Ja existe um item chamado '$name'. Escolha outro nome." }
+
+            $entry = @{ Kind = $kind; Name = $name }
+            if ($kind -eq 'web') {
+                $uri = $null
+                $link = $u.WebUrl.Text.Trim()
+                if (-not [System.Uri]::TryCreate($link, [System.UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin @('http', 'https')) { throw "Link invalido. Use http:// ou https://." }
+                $entry.Url = $link
+            } else {
+                $entry.Category = switch ("$($u.Cat.SelectedItem)") { 'Aplicativos Recomendados' { 'Recommended' } 'Acessos Remotos' { 'Remote' } default { 'Optional' } }
+                $exe = $u.Exe.Text.Trim()
+                if ($exe -and $exe -notmatch '^[\w\-. ()+]+\.exe$') { throw "Executavel invalido (use apenas o nome do arquivo, ex.: app.exe)." }
+                $entry.Executable = $exe
+                if ($kind -eq 'choco') {
+                    $id = $u.ChocoId.Text.Trim()
+                    if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._\-]{0,99}$') { throw "ID de pacote Chocolatey invalido." }
+                    $entry.ChocoPackage = $id
+                } else {
+                    $uri = $null
+                    $link = $u.Url.Text.Trim()
+                    if (-not [System.Uri]::TryCreate($link, [System.UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') { throw "URL invalida. O instalador deve usar https://." }
+                    if ([System.IO.Path]::GetFileName($uri.AbsolutePath) -notmatch '^[\w\-. ()]+\.(exe|msi)$') { throw "A URL deve apontar direto para um arquivo .exe ou .msi." }
+                    $sha = $u.Sha.Text.Trim()
+                    if ($sha -and $sha -notmatch '^[0-9A-Fa-f]{64}$') { throw "SHA256 invalido (64 caracteres hexadecimais)." }
+                    $entry.Url = $link; $entry.SilentArgs = $u.Args.Text.Trim(); $entry.Sha256 = $sha
+                }
+            }
+            $previousCustom = $script:settings.CustomApps
+            $script:settings.CustomApps = @(@($script:settings.CustomApps) + $entry)
+            if (-not (Save-AZSettings)) { $script:settings.CustomApps = $previousCustom; throw "Nao foi possivel salvar as configuracoes." }
+            Refresh-AZSoftwareList
+            Update-Status "Item personalizado adicionado: $name ($kind)."
+            $u.Dialog.Close()
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show($u.Dialog, $_.Exception.Message, "Adicionar", "OK", "Warning") | Out-Null
+        }
+    })
+    $dlg.Controls.AddRange(@($btnAdd, $btnCancel))
+
+    $ui.Kind.SelectedIndex = 0; $ui.Cat.SelectedIndex = 1
+    Apply-DarkTheme -Control $dlg
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+
+function Remove-AZCustomSoftware {
+    $node = $appsTreeView.SelectedNode
+    if (-not $node -or -not $node.Tag) { [System.Windows.Forms.MessageBox]::Show("Selecione na arvore um item personalizado para remover.", "Remover", "OK", "Information") | Out-Null; return }
+    $name = ([string]$node.Tag) -replace '^Criar Atalho: ', ''
+    $target = @($script:settings.CustomApps | Where-Object { $_.Name -eq $name }) | Select-Object -First 1
+    if (-not $target) { [System.Windows.Forms.MessageBox]::Show("'$name' nao e um item personalizado (itens padrao nao podem ser removidos).", "Remover", "OK", "Information") | Out-Null; return }
+    if (-not (Confirm-Action "Remover '$name' da lista de softwares personalizados?`n(Isto nao desinstala o programa.)")) { return }
+    $previousCustom = $script:settings.CustomApps
+    $script:settings.CustomApps = @(@($script:settings.CustomApps) | Where-Object { $_.Name -ne $name })
+    if (Save-AZSettings) { Refresh-AZSoftwareList; Update-Status "Item personalizado removido: $name." }
+    else { $script:settings.CustomApps = $previousCustom }
 }
 
 function Populate-GodModeList { $script:godModeItems = @(); $path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace"; Get-ChildItem $path -EA SilentlyContinue | % { $name = (Get-ItemProperty -Path $_.PSPath -Name '(default)' -EA SilentlyContinue).'(default)'; $cmd = "explorer.exe shell:::$($_.PSChildName)"; if (-not [string]::IsNullOrWhiteSpace($name)) { $script:godModeItems += @{ Name = $name; Command = $cmd } } }; $script:godModeItems = $script:godModeItems | Sort-Object Name; $godModeListView.Items.Clear(); $script:godModeItems.ForEach({ $item = New-Object System.Windows.Forms.ListViewItem($_.Name); $item.SubItems.Add($_.Command) | Out-Null; $godModeListView.Items.Add($item) | Out-Null }); $godModeListView.AutoResizeColumns(1); $godModeListView.Add_MouseDoubleClick({ if ($this.SelectedItems.Count -gt 0) { $cmd = $this.SelectedItems[0].SubItems[1].Text; try { $parts = $cmd -split ' ', 2; $exe = $parts[0]; $args = if ($parts.Count -gt 1) { $parts[1] } else { "" }; Start-Process -FilePath $exe -ArgumentList $args } catch {} } }); $godModeSearchBox.Add_TextChanged({ $text = $this.Text; $godModeListView.BeginUpdate(); $godModeListView.Items.Clear(); $script:godModeItems | ? { $_.Name -like "*$text*" } | % { $item = New-Object System.Windows.Forms.ListViewItem($_.Name); $item.SubItems.Add($_.Command) | Out-Null; $godModeListView.Items.Add($item) | Out-Null }; $godModeListView.EndUpdate() }) }
@@ -4005,7 +4418,7 @@ function Start-Execution {
     $script:loadingOverlay.Controls.Add($loadingLabel)
     $script:loadingOverlay.Show($form)
 
-    $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache' )
+    $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache', 'Invoke-NativeCapture', 'Install-CustomUrlApp', 'ConvertTo-PSLiteral' )
 
     $functionDefinitions = @{}
     $requiredFunctions | ForEach-Object { if(Test-Path "function:$_") { $functionDefinitions[$_] = (Get-Content "function:$_") } }   
@@ -4248,6 +4661,23 @@ Enable-FormDragging -Control $titleLabel -Form $form
 # --- Criacao das Abas ---
 $tabControl = New-Object System.Windows.Forms.TabControl
 $tabControl.Multiline = $true
+# Desenho manual das abas (usado apenas no layout "Abas Laterais": texto na horizontal, cores do tema)
+$tabControl.Add_DrawItem({
+    param($sender, $e)
+    try {
+        $sel = ($e.Index -eq $sender.SelectedIndex)
+        $bg = if ($sel) { $script:themeColors.Accent } else { $script:themeColors.ControlBackground }
+        $fg = if ($sel) { $script:themeColors.ForegroundButton } else { $script:themeColors.Foreground }
+        $bgBrush = New-Object System.Drawing.SolidBrush($bg); $fgBrush = New-Object System.Drawing.SolidBrush($fg)
+        $sf = New-Object System.Drawing.StringFormat
+        $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+        $sf.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+        $e.Graphics.FillRectangle($bgBrush, $e.Bounds)
+        $rect = New-Object System.Drawing.RectangleF(($e.Bounds.X + 10), $e.Bounds.Y, ($e.Bounds.Width - 14), $e.Bounds.Height)
+        $e.Graphics.DrawString($sender.TabPages[$e.Index].Text, $sender.Font, $fgBrush, $rect, $sf)
+        $bgBrush.Dispose(); $fgBrush.Dispose(); $sf.Dispose()
+    } catch { }
+})
 $systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutencao"
 $filesTabPage = New-Object System.Windows.Forms.TabPage; $filesTabPage.Text = "Limpeza de Arquivos e Registros"
 $personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "(BETA) Personalizacao"
@@ -4410,6 +4840,23 @@ $cleanChocoCacheButton.Padding = New-Object System.Windows.Forms.Padding(10, 0, 
 $cleanChocoCacheButton.BringToFront() 
 
 $appsTreeButtonPanel.Controls.Add($cleanChocoCacheButton)
+
+# Segunda linha de botoes: softwares e links personalizados
+$customBtnPanel = New-Object System.Windows.Forms.Panel; $customBtnPanel.Height = 30; $customBtnPanel.Dock = "Bottom"
+$addCustomButton = New-Object System.Windows.Forms.Button
+$addCustomButton.Text = "Adicionar Software / Link..."
+$addCustomButton.Dock = "Left"; $addCustomButton.AutoSize = $true
+$addCustomButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+$addCustomButton.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
+$removeCustomButton = New-Object System.Windows.Forms.Button
+$removeCustomButton.Text = "Remover Personalizado"
+$removeCustomButton.Dock = "Left"; $removeCustomButton.AutoSize = $true
+$removeCustomButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+$removeCustomButton.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
+$customBtnPanel.Controls.AddRange(@($removeCustomButton, $addCustomButton))
+$appsTreeGroup.Controls.Add($customBtnPanel)
+$addCustomButton.Add_Click({ Show-AZAddSoftware })
+$removeCustomButton.Add_Click({ Remove-AZCustomSoftware })
 
 $managementSplitContainer = New-Object System.Windows.Forms.SplitContainer; $managementSplitContainer.Dock = "Fill"; $managementSplitContainer.Orientation = "Horizontal"
 $softwaresTablePanel.Controls.Add($managementSplitContainer, 1, 0)
@@ -4609,48 +5056,9 @@ $maintenanceTasks = [ordered]@{
     "Limpar Cache da Microsoft Store (wsreset)"    = { Reset-StoreCache }
 }
 
-$appTasks = [ordered]@{
-    "Instalar OneDrive"                        = { Install-OneDrive }
-}
-
-$shortcutTasks = [ordered]@{ }
-
-# --- Populacao dinamica de tarefas de software ---
-$appTasks = [ordered]@{
-    "Instalar OneDrive"                        = { Install-OneDrive }
-}
-
-$shortcutTasks = [ordered]@{ }
-
-# POPULAcaO CORRIGIDA: Inclui RecommendedApps, OptionalApps e a nova lista RemoteAccessApps.
-$allAppDefinitions = $script:config.RecommendedApps + $script:config.OptionalApps + $script:config.RemoteAccessApps
-$allAppDefinitions | ForEach-Object {
-    $app = $_
-    $taskName = "$($app.Name)"
-    $taskAction = $null
-
-    # Condicao especial para o softphone usar sua propria funcao de instalacao
-    if ($app.ChocoPackage -eq "softphone-interno") {
-        $taskAction = { Install-Softphone }
-    } 
-    # Logica padrao para todos os outros apps
-    else {
-        # Esta logica e vital para criar o scriptblock de execucao, ja que Install-App e a funcao generica.
-        $executableValue = if ([string]::IsNullOrEmpty($app.Executable)) { "" } else { $app.Executable }
-        $taskAction = [scriptblock]::Create("Install-App -appInfo @{Name=`"$($app.Name)`"; ChocoPackage=`"$($app.ChocoPackage)`"; Executable=`"$executableValue`"}")
-    }
-
-	if (-not $appTasks.Contains($taskName)) {
-        $appTasks.Add($taskName, $taskAction)
-    }
-}
-
-$script:config.WebShortcuts | ForEach-Object {
-    $shortcut = $_
-    $taskName = "Criar Atalho: $($shortcut.Name)"
-    $taskAction = [scriptblock]::Create("Create-SingleWebShortcut -ShortcutName `"$($shortcut.Name)`"")
-    $shortcutTasks.Add($taskName, $taskAction)
-}
+# --- Tarefas de software (padrao + personalizados) ---
+Merge-AZCustomApps
+Build-AppTasks
 
 $endpointSecurityTasks = [ordered]@{
     "Instalar Trend Micro (Subscricao NFR)" = { Install-TrendMicroAgent -SubscriptionType "NFR" -ActivationUrl "https://wfbs-svc-nabu.trendmicro.com/scansource_br:f80e424527c74decad12f7d4f519d706/download/pt/view/activation_mgclink?id=la8EQHxcCAR-qQ2yx9sL6wZQpAVk-iRH6T9w5U1zRDGn13cJ3T-PisiQ74SfuUBUYegl6tmbSzq25eoUyFljyJi9vNiPYLzKPT_r-JQvLFSV7ZundxYfo8PTuN8e_vgne9ZyQHNJZEwAuBEnvpczbw%3D%3D&store=1&pscd=scd6GSqa" }
@@ -4818,11 +5226,10 @@ $form.Add_FormClosing({
     }
     # ---------------------------------------
 
-    $script:stopLogJob = $true
-    if ($script:logJob) {
-        Stop-Job $script:logJob
-        Remove-Job $script:logJob -Force
-    }
+    # Limpeza de recursos: timers, jobs pendentes e o arquivo de log
+    foreach ($t in @($script:progressTimer, $script:initialScanTimer)) { if ($t) { try { $t.Stop(); $t.Dispose() } catch {} } }
+    if ($script:executionJob) { try { Stop-Job $script:executionJob -ErrorAction SilentlyContinue; Remove-Job $script:executionJob -Force -ErrorAction SilentlyContinue } catch {} }
+    if ($script:logWriter) { try { $script:logWriter.Flush(); $script:logWriter.Dispose() } catch {}; $script:logWriter = $null }
 })
 
 # Logica dos checkboxes da arvore de aplicativos (Pai marca Filho)
@@ -4990,47 +5397,51 @@ $tabControl.Add_SelectedIndexChanged({
     $runCurrentTabButton.Enabled = $currentTabName -in $runnableTabs
 
     # --- LÓGICA 1: Aba de Limpeza (Arquivos e Registro) ---
+    # Os carregamentos abaixo usam try/finally: uma falha nao deixa mais o cursor preso em "aguarde"
+    # e a aba pode ser analisada novamente (a flag so e marcada quando termina sem erro).
     if ($currentTabName -eq "Limpeza de Arquivos e Registros" -and (-not $script:cleanupTabHasBeenAnalyzed)) {
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        Update-Status "Carregando analise de limpeza (Arquivos e Registro)..."
-        [System.Windows.Forms.Application]::DoEvents()
-        
-        Analyze-CleanableFiles   # Item 3 (Analise de Arquivos)
-        Analyze-RegistryIssues   # Item 4 (Analise de Registro)
-        
-        $script:cleanupTabHasBeenAnalyzed = $true
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        try {
+            Update-Status "Carregando analise de limpeza (Arquivos e Registro)..."
+            [System.Windows.Forms.Application]::DoEvents()
+            Analyze-CleanableFiles   # Item 3 (Analise de Arquivos)
+            Analyze-RegistryIssues   # Item 4 (Analise de Registro)
+            $script:cleanupTabHasBeenAnalyzed = $true
+        } catch { Update-Status "ERRO ao carregar a aba de limpeza: $($_.Exception.Message)" }
+        finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
     }
 
     # --- LÓGICA 2: Aba de Softwares (Lista de Apps Instalados) ---
     elseif ($currentTabName -eq "Softwares" -and (-not $script:softwaresTabHasBeenAnalyzed)) {
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        Update-Status "Carregando lista completa de softwares e atualizacões..."
-        [System.Windows.Forms.Application]::DoEvents()
+        try {
+            Update-Status "Carregando lista completa de softwares e atualizacoes..."
+            [System.Windows.Forms.Application]::DoEvents()
 
-        # 1. Atualiza a lista de programas instalados no Windows (Registro/Store)
-        Update-RegisteredAppsList 
-        
-        # 2. Busca apps desatualizados no Chocolatey
-        Scan-OutdatedChocoApps 
-        
-        # 3. Sincroniza as cores (Verde/Branco) da arvore de instalacao com base no que foi encontrado
-        Populate-AppsTreeView
-        
-        $script:softwaresTabHasBeenAnalyzed = $true
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            # 1. Atualiza a lista de programas instalados no Windows (Registro/Store)
+            Update-RegisteredAppsList 
+
+            # 2. Busca apps desatualizados no Chocolatey
+            Scan-OutdatedChocoApps 
+
+            # 3. Sincroniza as cores (Verde/Branco) da arvore de instalacao com base no que foi encontrado
+            Populate-AppsTreeView
+
+            $script:softwaresTabHasBeenAnalyzed = $true
+        } catch { Update-Status "ERRO ao carregar a aba de softwares: $($_.Exception.Message)" }
+        finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
     }
 	
     # --- LÓGICA 3: Aba de Otimizacao (Bloatware) ---
     elseif ($currentTabName -eq "Otimizacao e Bloatware" -and (-not $script:debloatTabHasBeenAnalyzed)) {
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        Update-Status "Verificando aplicativos nativos (Bloatware)..."
-        [System.Windows.Forms.Application]::DoEvents()
-
-        Analyze-Bloatware         # Item 2 (Bloatware)
-        
-        $script:debloatTabHasBeenAnalyzed = $true
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        try {
+            Update-Status "Verificando aplicativos nativos (Bloatware)..."
+            [System.Windows.Forms.Application]::DoEvents()
+            Analyze-Bloatware         # Item 2 (Bloatware)
+            $script:debloatTabHasBeenAnalyzed = $true
+        } catch { Update-Status "ERRO ao carregar a aba de bloatware: $($_.Exception.Message)" }
+        finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
     }
 })
 
@@ -5135,6 +5546,7 @@ function Load-AZCfgUi {
     $ui.FaviconText.Text = "$($w.FaviconPath)"
     $ui.StartupCheck.Checked = [bool]$w.StartWithWindows
     $ui.SoundsCheck.Checked = [bool]$w.SoundsEnabled
+    $ui.LayoutCombo.SelectedItem = $(if ($script:layoutModels.Contains("$($w.Layout)")) { "$($w.Layout)" } else { "Classico" })
     foreach ($evt in @('Open', 'Start', 'Success', 'Error')) {
         $row = $ui.Sounds[$evt]; $spec = "$($w["Sound$evt"])"
         if ($spec.StartsWith("System:")) { $row.Combo.SelectedItem = $spec.Substring(7); $row.Path.Text = "" }
@@ -5168,6 +5580,7 @@ function Save-AZCfgUi {
         if (-not (Save-AZSettings)) { return }
 
         Apply-AZTheme
+        Apply-AZLayout
         Set-AZLogo
         Set-AZFavicon
         Apply-DarkTheme -Control $ui.Dialog
@@ -5309,6 +5722,20 @@ function Show-AZConfigurator {
     }
     $scroll.Controls.Add($gSnd)
 
+    # ---------------- Grupo: Layout ----------------
+    $gLay = New-Object System.Windows.Forms.GroupBox; $gLay.Text = "Layout da Janela"; $gLay.Location = New-Object System.Drawing.Point(10, 652); $gLay.Size = New-Object System.Drawing.Size(590, 100)
+    $gLay.Controls.Add((New-CfgLabel "Modelo:" 15 25 60))
+    $ui.LayoutCombo = New-Object System.Windows.Forms.ComboBox; $ui.LayoutCombo.DropDownStyle = "DropDownList"; $ui.LayoutCombo.Location = New-Object System.Drawing.Point(80, 25); $ui.LayoutCombo.Width = 220
+    foreach ($n in $script:layoutModels.Keys) { [void]$ui.LayoutCombo.Items.Add($n) }
+    $ui.LayoutDesc = New-CfgLabel "" 15 55 560
+    $ui.LayoutDesc.Height = 36; $ui.LayoutDesc.TextAlign = "TopLeft"
+    $ui.LayoutCombo.Add_SelectedIndexChanged({
+        $sel = "$($script:cfgUi.LayoutCombo.SelectedItem)"
+        if ($sel) { $script:cfgUi.LayoutDesc.Text = $script:layoutModels[$sel]; $script:cfgWork.Layout = $sel }
+    })
+    $gLay.Controls.AddRange(@($ui.LayoutCombo, $ui.LayoutDesc))
+    $scroll.Controls.Add($gLay)
+
     # ---------------- Botoes inferiores ----------------
     $btnSave = New-CfgButton "Salvar e Aplicar" 10 8 150
     $btnReset = New-CfgButton "Restaurar Padrao" 168 8 150
@@ -5317,6 +5744,7 @@ function Show-AZConfigurator {
     $btnReset.Add_Click({
         $d = Get-AZDefaultSettings
         foreach ($k in $d.Keys) { $script:cfgWork[$k] = $d[$k] }
+        $script:cfgWork.CustomApps = $script:settings.CustomApps   # "Restaurar Padrao" nao apaga os softwares personalizados
         Load-AZCfgUi
     })
     $btnClose.Add_Click({ $script:cfgUi.Dialog.Close() })
@@ -5367,6 +5795,7 @@ $form.Add_Shown({
 })
 
 Apply-DarkTheme -Control $form
-$form.TopMost = $true  
+Apply-AZLayout
+$form.TopMost = $true
 [void]$form.ShowDialog()
 $form.Dispose()

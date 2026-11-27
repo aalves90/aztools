@@ -93,16 +93,47 @@ $script:config = @{
         # ==========================================================
         # NAVEGADORES (Base Chromium, Gecko e Legacy)
         # ==========================================================
-		"Microsoft Edge" = @{
-            Processes = @("msedge", "msedge_proxy", "pwahelper");
-            # O '*' garante que pegue todos os perfis (Default, Profile 1, etc.)
-            "Cache de Internet (Geral)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Cache", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Network\Cache") }
-            "Code Cache (JS Compilado - Pesado)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Code Cache") }
-            "Service Worker (Apps/Sites Pesados)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Service Worker\CacheStorage", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Service Worker\ScriptCache") }
-            "GPU & Shader Cache" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\GPUCache", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\ShaderCache") }
-            "Arquivos Temporarios (Blob)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Blob Storage") }
-            "Cookies e Historico" = @{ Type = "File"; Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Network\Cookies", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\History") }
-        }
+"Microsoft Edge" = @{
+    # Adicionado msedgewebview2 e processos de extensao
+    Processes = @("msedge", "msedge_proxy", "pwahelper", "msedgewebview2", "MicrosoftEdgeSH");
+    
+    "Cache de Internet (Geral)" = @{ 
+        Type = "FolderContent"; 
+        Path = @(
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Cache", 
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Network\Cache",
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Media Cache"
+        ) 
+    }
+    "Code Cache (JS Compilado)" = @{ 
+        Type = "FolderContent"; 
+        Path = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Code Cache") 
+    }
+    "Service Worker (CacheStorage)" = @{ 
+        Type = "FolderContent"; 
+        Path = @(
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Service Worker\CacheStorage", 
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Service Worker\ScriptCache",
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Service Worker\Database"
+        ) 
+    }
+    "GPU & Shader Cache" = @{ 
+        Type = "FolderContent"; 
+        Path = @(
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\GPUCache", 
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\ShaderCache",
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\GrShaderCache"
+        ) 
+    }
+    # Cookies e Historico agora limpam apenas arquivos seguros, removendo Web Data que quebra perfis
+    "Cookies e Historico" = @{ 
+        Type = "File"; 
+        Path = @(
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Network\Cookies*", 
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\History*"
+        ) 
+    }
+}
         "Google Chrome" = @{
             Processes = @("chrome");
             "Cache de Internet (Geral)" = @{ Type = "FolderContent"; Path = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Cache", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\Network\Cache") }
@@ -370,6 +401,35 @@ public class User32 {
 "@
 Add-Type -TypeDefinition $user32Source -ErrorAction SilentlyContinue
 [User32]::SetProcessDPIAware() | Out-Null
+
+$tokenPrivScript = @"
+using System;
+using System.Runtime.InteropServices;
+public class TokenPrivileges {
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+    public static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out long lpLuid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TOKEN_PRIVILEGES {
+        public uint PrivilegeCount;
+        public long Luid;
+        public uint Attributes;
+    }
+    public static bool EnablePrivilege(string privilege) {
+        IntPtr hToken;
+        if (!OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle, 0x0020 | 0x0008, out hToken)) return false;
+        TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
+        tp.PrivilegeCount = 1;
+        tp.Attributes = 0x00000002;
+        if (!LookupPrivilegeValue(null, privilege, out tp.Luid)) return false;
+        return AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+    }
+}
+"@
+Add-Type -TypeDefinition $tokenPrivScript -ErrorAction SilentlyContinue
 
 # --- Bloco de Verificacao de Administrador (ROBUSTO) ---
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -1019,7 +1079,7 @@ function Show-LoadingOverlay {
     $container.Controls.AddRange(@($lbl, $pb))
     $script:loadingOverlay.Controls.Add($container)
     
-    # Exibe o overlay vinculado ao formulário principal
+    # Exibe o overlay vinculado ao formulario principal
     $script:loadingOverlay.Show($form)
     [System.Windows.Forms.Application]::DoEvents()
 }
@@ -2021,12 +2081,12 @@ function Select-SafeItemsOnly {
     # Lista de termos que DEVEMOS LIMPAR na limpeza simples
     $safeKeywords = @("Cache", "Temp", "Temporary", "Lixeira", "Recycle", "Dump", "Relatorios", "Logs", "Download", "Shader", "GPU")
     
-    # Lista de termos que DEVEMOS EVITAR na limpeza simples (Protecao)
+# Lista de termos que DEVEMOS EVITAR na limpeza simples (Protecao)
 	$unsafeKeywords = @(
         "Cookies", "History", "Historico", "Session", "Sessao", "Password", "Senha",
-        "Backup", "Notepad\+\+", "LibreOffice", "Saved", "Salvo",  # CORRIGIDO AQUI
+        "Backup", "Notepad\+\+", "LibreOffice", "Saved", "Salvo",
         "IconCache", "Miniaturas", "Explorer", "Fontes",
-        "Form Data", "Login Data"
+        "Form Data", "Login Data", "Web Data", "Local State", "Preferences"
     )
     $TreeView.BeginUpdate()
     
@@ -2084,9 +2144,28 @@ function Clean-SelectedFiles {
             elseif ($node.Checked) { $node }
         }
     }
-    $nodesToClean = @(Get-CheckedChildNodes($treeView.Nodes))
+    # Coleta apenas os objetos necessarios para o Job (Caminhos e Tipos)
+    # Nao podemos passar TreeNodes para o Job, entao criamos uma lista de objetos simples
+    $rawNodes = @(Get-CheckedChildNodes($treeView.Nodes))
+    $cleanList = [System.Collections.ArrayList]::new()
 
-    if ($nodesToClean.Count -eq 0) { 
+    foreach ($node in $rawNodes) {
+        if ($node.Tag -is [System.Collections.IDictionary]) {
+            $details = $node.Tag
+            $paths = if ($details.VerifiedPaths) { $details.VerifiedPaths } else { $details.Path }
+            if ($paths) {
+                $cleanList.Add(@{
+                    Type = $details.Type
+                    Paths = $paths
+                    PreAction = if ($details.PreAction) { $details.PreAction.ToString() } else { $null }
+                    PostAction = if ($details.PostAction) { $details.PostAction.ToString() } else { $null }
+                    Action = if ($details.Action) { $details.Action.ToString() } else { $null }
+                }) | Out-Null
+            }
+        }
+    }
+
+    if ($cleanList.Count -eq 0) { 
         Update-Status "Nenhum item selecionado."
         $filesPanel.AnalyzeButton.Enabled = $true; $filesPanel.SimpleCleanButton.Enabled = $true; $filesPanel.DeepCleanButton.Enabled = $true; $filesPanel.CleanNowButton.Enabled = $true
         return 
@@ -2098,7 +2177,7 @@ function Clean-SelectedFiles {
     }
 
     # ==============================================================================
-    # ETAPA 1: SNAPSHOT
+    # PREPARACAO: Fechar Apps (Interface Principal)
     # ==============================================================================
     $appsToRestart = [System.Collections.Generic.HashSet[string]]::new()
     $criticalProcesses = @("OneDrive", "msedge", "chrome", "opera", "brave", "firefox", "Teams", "msteams", "Discord", "Spotify")
@@ -2108,54 +2187,40 @@ function Clean-SelectedFiles {
         if ($p -and $p.Path) { $appsToRestart.Add($p.Path) | Out-Null }
     }
 
-    # ==============================================================================
-    # ETAPA 2: KILL SWITCH
-    # ==============================================================================
-    Update-Status "Fechando processos bloqueadores..."
-    $killList = @(
-        "OneDrive", "FileCoAuth", "Microsoft.SharePoint", 
-        "msedge", "msedgewebview2", "chrome", "opera", "brave", "firefox", 
-        "Teams", "msteams", "Excel", "WinWord", "PowerPnt", "Outlook", 
-        "Spotify", "Discord", "Steam"
-    )
-    foreach ($proc in $killList) {
-        $null = cmd.exe /c "taskkill /F /IM $proc.exe /T" 2>&1
-    }
-
-    Update-Status "Fechando Explorer (Seguro)..."
+    Update-Status "Finalizando processos e Explorer para liberar arquivos..."
+    $edgeBlockers = @("msedge", "msedgewebview2", "MicrosoftEdgeSH", "SearchHost")
+    foreach ($proc in $edgeBlockers) { Stop-Process -Name $proc -Force -ErrorAction SilentlyContinue }
+    Stop-Service "FontCache" -Force -ErrorAction SilentlyContinue
     Stop-Process -Name "explorer" -Force -ErrorAction SilentlyContinue
     
-    # TRUQUE ANTI-CONGELAMENTO: Forca a UI a desenhar antes de dormir
     [System.Windows.Forms.Application]::DoEvents()
     Start-Sleep -Seconds 2
 
     # ==============================================================================
-    # ETAPA 3: LIMPEZA COM FEEDBACK VISUAL
+    # EXECUCAO ASSINCRONA (JOB) PARA NAO TRAVAR A TELA
     # ==============================================================================
-    try {
-        Run-Task "Limpeza Intensiva" {
-            foreach ($node in $nodesToClean) {
-                $details = $node.Tag
-                if ($null -eq $details) { continue }
-                
-                # Feedback Visual: Mostra o que esta fazendo AGORA
-                # O DoEvents impede que a janela fique branca/travada
-                [System.Windows.Forms.Application]::DoEvents()
+    Update-Status ">> Iniciando Limpeza em Segundo Plano..."
+    
+    $jobBlock = {
+        param($ItemsToClean)
+        
+        function Log($msg) { Write-Output "LOG:$msg" }
+        
+        foreach ($item in $ItemsToClean) {
+            try {
+                # Pre-Action
+                if ($item.PreAction) { Invoke-Expression $item.PreAction }
 
-                try { if ($details.PreAction) { & $details.PreAction } } catch { Update-Status " ... AVISO: falha na pre-acao: $($_.Exception.Message)" }
+                # File Removal
+                if ($item.Paths) {
+                    foreach ($p in $item.Paths) {
+                        $targetPath = $ExecutionContext.InvokeCommand.ExpandString($p)
+                        if (-not (Test-Path $targetPath)) { continue }
 
-                $paths = if ($details.VerifiedPaths) { $details.VerifiedPaths } else { $details.Path }
-                if ($paths) {
-                    $paths | ForEach-Object {
-                        $targetPath = $ExecutionContext.InvokeCommand.ExpandString($_)
-                        if (-not (Test-Path $targetPath)) { return }
-
-                        # LOG DETALHADO (Mostra o nome da pasta sendo apagada)
                         $nomeItem = $targetPath | Split-Path -Leaf
-                        Update-Status " ... Apagando: $nomeItem"
-                        [System.Windows.Forms.Application]::DoEvents() # Mantem a UI viva
+                        Log " ... Apagando: $nomeItem"
 
-                        if ($details.Type -eq "FolderContent" -and (Test-Path -LiteralPath $targetPath -PathType Container)) {
+                        if ($item.Type -eq "FolderContent" -and (Test-Path -LiteralPath $targetPath -PathType Container)) {
                             # Apaga somente o CONTEUDO: a pasta (e suas ACLs originais) e preservada.
                             Get-ChildItem -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue | ForEach-Object {
                                 $itemPath = $_.FullName
@@ -2163,78 +2228,78 @@ function Clean-SelectedFiles {
                                     Remove-Item -LiteralPath $itemPath -Recurse -Force -ErrorAction Stop
                                 } catch {
                                     if (Test-Path -LiteralPath $itemPath -PathType Container) {
-                                        $null = cmd.exe /c "rmdir /s /q `"$itemPath`"" 2>&1
+                                        cmd.exe /c "rmdir /s /q `"$itemPath`"" 2>&1 | Out-Null
                                     } else {
-                                        $null = cmd.exe /c "del /f /q `"$itemPath`"" 2>&1
+                                        cmd.exe /c "del /f /q `"$itemPath`"" 2>&1 | Out-Null
                                     }
                                 }
                             }
                         } else {
-                            # Itens do tipo File/Action: o caminho pode conter curingas (ex.: Minidump\*), entao -Path e intencional.
+                            # File/Action: o caminho pode conter curingas (ex.: Minidump\*), entao -Path e intencional.
                             try {
                                 Remove-Item -Path $targetPath -Recurse -Force -ErrorAction Stop
                             } catch {
                                 if (Test-Path -LiteralPath $targetPath -PathType Container) {
-                                    $null = cmd.exe /c "rmdir /s /q `"$targetPath`"" 2>&1
+                                    cmd.exe /c "rmdir /s /q `"$targetPath`"" 2>&1 | Out-Null
                                 } else {
-                                    $null = cmd.exe /c "del /f /q `"$targetPath`"" 2>&1
+                                    cmd.exe /c "del /f /q `"$targetPath`"" 2>&1 | Out-Null
                                 }
                             }
                         }
                     }
                 }
-                
-                if ($details.Type -eq "Action" -and $details.Action) { try { & $details.Action } catch { Update-Status " ... AVISO: falha na acao: $($_.Exception.Message)" } }
-                try { if ($details.PostAction) { & $details.PostAction } } catch { Update-Status " ... AVISO: falha na pos-acao: $($_.Exception.Message)" }
+
+                # Actions e Post-Actions
+                if ($item.Action) { Invoke-Expression $item.Action }
+                if ($item.PostAction) { Invoke-Expression $item.PostAction }
+
+            } catch {
+                Log "ERRO ao processar item: $($_.Exception.Message)"
             }
         }
     }
-    catch {
-        Update-Status "ERRO CRiTICO NA LIMPEZA: $($_.Exception.Message)"
-    }
-    finally {
-        # ==============================================================================
-        # ETAPA 4: RESTAURAcaO (Passo a Passo com Logs)
-        # ==============================================================================
-        
-        # LOG 1: Explorer
-        Update-Status "--> Etapa Final 1/3: Trazendo o Windows Explorer de volta..."
-        [System.Windows.Forms.Application]::DoEvents()
-        Gerenciar-Explorer -Acao "Restaurar"
 
-Start-Sleep -Seconds 3 # Pausa para o Shell do usuário carregar
-
-		# LOG 2: Apps
-        Update-Status "--> Etapa Final 2/3: Reabrindo seus aplicativos..."
-        [System.Windows.Forms.Application]::DoEvents()
-        if ($appsToRestart.Count -gt 0) {
-            foreach ($appPath in $appsToRestart) {
-                $appName = $appPath | Split-Path -Leaf
-                if ($appName -match "setup|update|helper") { continue }
-                
-if ($appName -eq "OneDrive.exe") {
-                    Update-Status "... Reiniciando OneDrive (Garantindo Modo Usuário)..."
-                    # Usar o explorer.exe para lançar o caminho do arquivo é o método mais robusto
-                    # para forçar o Windows a descartar o token de Administrador.
-                    Start-Process "explorer.exe" -ArgumentList "`"$appPath`"" -ErrorAction SilentlyContinue
-                } else {
-                    Start-Process -FilePath $appPath -ErrorAction SilentlyContinue
-                }
+    $cleanupJob = Start-Job -ScriptBlock $jobBlock -ArgumentList (,$cleanList)
+    
+    # Loop de espera ativo que mantem a interface responsiva
+    while ($cleanupJob.State -eq 'Running') {
+        $results = Receive-Job -Job $cleanupJob
+        if ($results) {
+            foreach ($line in $results) {
+                if ($line -like "LOG:*") { Update-Status $line.Substring(4) }
             }
         }
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 200
+    }
+    
+    # Pega o restante dos logs
+    Receive-Job -Job $cleanupJob | ForEach-Object { if ($_ -like "LOG:*") { Update-Status $_.Substring(4) } }
+    Remove-Job $cleanupJob -Force
 
-        # LOG 3: Re-analise (Geralmente onde trava porque e pesado)
-        if ($form.IsHandleCreated) {
-            Update-Status "--> Etapa Final 3/3: Re-calculando espaco em disco (Isso pode demorar)..."
-            [System.Windows.Forms.Application]::DoEvents() # Crucial aqui!
-            
-            # Pequena pausa para garantir que o disco "acalmou"
-            Start-Sleep -Seconds 1
-            Analyze-CleanableFiles
-            
-            Update-Status "--> PRONTO! Limpeza e Restauracao finalizadas."
+    # ==============================================================================
+    # RESTAURACAO
+    # ==============================================================================
+    Update-Status "--> Etapa Final 1/3: Restaurando Explorer..."
+    Gerenciar-Explorer -Acao "Restaurar"
+    Start-Sleep -Seconds 3
+
+    Update-Status "--> Etapa Final 2/3: Reabrindo aplicativos..."
+    if ($appsToRestart.Count -gt 0) {
+        foreach ($appPath in $appsToRestart) {
+            $appName = $appPath | Split-Path -Leaf
+            if ($appName -match "setup|update|helper") { continue }
+            if ($appName -eq "OneDrive.exe") {
+                Start-Process "explorer.exe" -ArgumentList "`"$appPath`"" -ErrorAction SilentlyContinue
+            } else {
+                Start-Process -FilePath $appPath -ErrorAction SilentlyContinue
+            }
         }
     }
+
+    Update-Status "--> Etapa Final 3/3: Re-calculando espaco..."
+    Analyze-CleanableFiles
+    Update-Status "--> Limpeza concluida com sucesso."
 }
 
 function Analyze-CleanableFiles {
@@ -3076,68 +3141,96 @@ function Apply-BloatwareActions {
 
 function Analyze-RegistryIssues {
     $analyzeRegButton.Enabled = $false
-    $backupRegButton.Enabled = $false
-    $cleanRegButton.Enabled = $false
+    $backupRegButton.Enabled   = $false
+    $cleanRegButton.Enabled    = $false
     $regCleanerListView.Items.Clear()
-    
+
     Run-Task "Analisando Problemas no Registro" {
         $res = [System.Collections.Generic.List[object]]::new()
         $regCleanerListView.BeginUpdate()
-        
+
         try {
-            # --- 1. Desinstaladores Orfaos (Ja existia) ---
-            $uninst = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+            # --- 1. Desinstaladores Orfaos ---
+            $uninst = @(
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+                "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+            )
             foreach ($p in $uninst) {
-                Get-ChildItem -Path $p -EA SilentlyContinue | ForEach-Object {
+                Get-ChildItem -Path $p -ErrorAction SilentlyContinue | ForEach-Object {
                     $loc = $_.GetValue("InstallLocation")
                     if ($loc -and -not (Test-Path -LiteralPath $loc -ErrorAction SilentlyContinue)) {
-                        $res.Add(@{ Type = "Desinstalador Orfao"; Path = $_.PSPath; DisplayPath = $_.Name; Location = "Pasta: $loc"; Tag = $_.PSPath })
+                        $res.Add(@{
+                            Type        = "Desinstalador Orfao"
+                            Path        = $_.PSPath
+                            DisplayPath = $_.Name
+                            Location    = "Pasta: $loc"
+                            Tag         = $_.PSPath
+                        })
                     }
                 }
             }
-            
-            # --- 2. Inicializacao Invalida (Otimizado) ---
-            $run = @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run")
+
+            # --- 2. Inicializacao Invalida ---
+            $run = @(
+                "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+            )
             foreach ($p in $run) {
-                $key = Get-Item -Path $p -EA SilentlyContinue
+                $key = Get-Item -Path $p -ErrorAction SilentlyContinue
                 if ($key) {
                     foreach ($val in $key.GetValueNames()) {
                         $cmd = $key.GetValue($val)
                         if ($cmd -is [string]) {
-                            $cmdStr = $cmd.Trim(); $exePath = $null
+                            $cmdStr   = $cmd.Trim()
+                            $exePath  = $null
                             if ($cmdStr.StartsWith('"')) {
-                                $endQuote = $cmdStr.IndexOf('"', 1)
-                                if ($endQuote -gt 0) { $exePath = $cmdStr.Substring(1, $endQuote - 1) } else { $exePath = $cmdStr.Trim('"') }
-                            } elseif ($cmdStr -match '(?i)\.exe') {
-                                $exeIndex = $cmdStr.ToLower().IndexOf(".exe")
-                                $exePath = $cmdStr.Substring(0, $exeIndex + 4)
+                                $endQuote = $cmdStr.IndexOf('"',1)
+                                $exePath  = if ($endQuote -gt 0) { $cmdStr.Substring(1,$endQuote-1) } else { $cmdStr.Trim('"') }
+                            } elseif ($cmdStr -match '\.exe') {
+                                $exeIndex = $cmdStr.ToLower().IndexOf('.exe')
+                                $exePath  = $cmdStr.Substring(0,$exeIndex+4)
                             } else {
-                                $firstSpace = $cmdStr.IndexOf(' '); if ($firstSpace -gt 0) { $exePath = $cmdStr.Substring(0, $firstSpace) } else { $exePath = $cmdStr }
+                                $firstSpace = $cmdStr.IndexOf(' ')
+                                $exePath = if ($firstSpace -gt 0) { $cmdStr.Substring(0,$firstSpace) } else { $cmdStr }
                             }
-                            $pathIsValid = $false
+                            
+                            $pathIsValid = $true
                             if (-not [string]::IsNullOrWhiteSpace($exePath)) {
-                                if ($exePath -notlike "*\*") { $pathIsValid = $true } else { $pathIsValid = Test-Path -LiteralPath $exePath -ErrorAction SilentlyContinue }
-                            } else { $pathIsValid = $true }
+                                if ($exePath -like "*\*") {
+                                    $pathIsValid = Test-Path -LiteralPath $exePath -ErrorAction SilentlyContinue
+                                }
+                            }
 
                             if (-not $pathIsValid) {
-                                $res.Add(@{ Type = "Inicializacao Invalida"; Path = $key.PSPath; DisplayPath = $key.Name; Location = "Valor: $val"; Tag = @{ Path = $key.PSPath; ValueName = $val } })
+                                $res.Add(@{
+                                    Type        = "Inicializacao Invalida"
+                                    Path        = $key.PSPath
+                                    DisplayPath = $key.Name
+                                    Location    = "Valor: $val"
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $val }
+                                })
                             }
                         }
                     }
                 }
             }
 
-            # --- 3. Referencias de Instaladores ---
-            # O Windows guarda em 'Installer\Folders' caminhos de pastas que ele acha que existem.
+            # --- 3. Referencias de Instaladores (Installer\Folders) ---
             $installerFoldersPaths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Folders")
             foreach ($regPath in $installerFoldersPaths) {
                 if (Test-Path $regPath) {
                     $key = Get-Item $regPath
                     foreach ($folderPath in $key.GetValueNames()) {
-                        # O nome do valor e o caminho. O conteúdo geralmente e vazio ou "1".
                         if (-not [string]::IsNullOrWhiteSpace($folderPath) -and $folderPath.Contains("\")) {
                             if (-not (Test-Path -LiteralPath $folderPath -ErrorAction SilentlyContinue)) {
-                                $res.Add(@{ Type = "Pasta de Instalador Invalida"; Path = $key.PSPath; DisplayPath = "Installer Reference"; Location = $folderPath; Tag = @{ Path = $key.PSPath; ValueName = $folderPath } })
+                                $res.Add(@{
+                                    Type        = "Pasta de Instalador Invalida"
+                                    Path        = $key.PSPath
+                                    DisplayPath = "Installer Reference"
+                                    Location    = $folderPath
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $folderPath }
+                                })
                             }
                         }
                     }
@@ -3146,7 +3239,7 @@ function Analyze-RegistryIssues {
 
             # --- 4. DLLs Compartilhadas Inexistentes (SharedDLLs) ---
             $sharedDllsPaths = @(
-                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs", 
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs",
                 "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\SharedDLLs"
             )
             foreach ($regPath in $sharedDllsPaths) {
@@ -3154,9 +3247,14 @@ function Analyze-RegistryIssues {
                     $key = Get-Item $regPath
                     foreach ($dllPath in $key.GetValueNames()) {
                         if (-not [string]::IsNullOrWhiteSpace($dllPath) -and $dllPath.Contains("\")) {
-                            # Verifica se o arquivo DLL realmente existe
                             if (-not (Test-Path -LiteralPath $dllPath -ErrorAction SilentlyContinue)) {
-                                $res.Add(@{ Type = "DLL Compartilhada Faltando"; Path = $key.PSPath; DisplayPath = "SharedDLL"; Location = $dllPath; Tag = @{ Path = $key.PSPath; ValueName = $dllPath } })
+                                $res.Add(@{
+                                    Type        = "DLL Compartilhada Faltando"
+                                    Path        = $key.PSPath
+                                    DisplayPath = "SharedDLL"
+                                    Location    = $dllPath
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $dllPath }
+                                })
                             }
                         }
                     }
@@ -3169,18 +3267,23 @@ function Analyze-RegistryIssues {
                 if (Test-Path $regPath) {
                     $key = Get-Item $regPath
                     foreach ($helpFile in $key.GetValueNames()) {
-                         # as vezes o valor e o caminho, as vezes e o nome. Vamos checar o valor.
-                         $pathToFile = $key.GetValue($helpFile)
-                         if ($pathToFile -is [string] -and $pathToFile.Contains("\")) {
-                             if (-not (Test-Path -LiteralPath $pathToFile -ErrorAction SilentlyContinue)) {
-                                 $res.Add(@{ Type = "Arquivo de Ajuda Invalido"; Path = $key.PSPath; DisplayPath = "Help File"; Location = $pathToFile; Tag = @{ Path = $key.PSPath; ValueName = $helpFile } })
-                             }
-                         }
+                        $pathToFile = $key.GetValue($helpFile)
+                        if ($pathToFile -is [string] -and $pathToFile.Contains("\")) {
+                            if (-not (Test-Path -LiteralPath $pathToFile -ErrorAction SilentlyContinue)) {
+                                $res.Add(@{
+                                    Type        = "Arquivo de Ajuda Invalido"
+                                    Path        = $key.PSPath
+                                    DisplayPath = "Help File"
+                                    Location    = $pathToFile
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $helpFile }
+                                })
+                            }
+                        }
                     }
                 }
             }
-            
-            # --- 6. Cache MUI Obsoleto (Mantido) ---
+
+            # --- 6. Cache MUI Obsoleto ---
             $mui = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"
             if (Test-Path $mui) {
                 $key = Get-Item -Path $mui
@@ -3188,136 +3291,192 @@ function Analyze-RegistryIssues {
                     if ($val -like "*:\*") {
                         $exe = $val.Split(',')[0]
                         if ($exe.Contains(".exe")) {
-                             $exeIndex = $exe.ToLower().IndexOf(".exe"); $exe = $exe.Substring(0, $exeIndex + 4)
+                            $exeIndex = $exe.ToLower().IndexOf(".exe")
+                            $exe = $exe.Substring(0,$exeIndex+4)
                         }
-                        if (-not (Test-Path -LiteralPath $exe -ErrorAction SilentlyContinue)) {
-                            $res.Add(@{ Type = "Cache MUI Obsoleto"; Path = $key.PSPath; DisplayPath = $key.Name; Location = "Executavel: $exe"; Tag = @{ Path = $key.PSPath; ValueName = $val } })
+                        
+                        $exeClean = $exe.Trim('"')
+                        if ($exeClean -match "^[a-zA-Z]:\\" -and -not (Test-Path -LiteralPath $exeClean -ErrorAction SilentlyContinue)) {
+                            $res.Add(@{
+                                Type        = "Cache MUI Obsoleto"
+                                Path        = $key.PSPath
+                                DisplayPath = $key.Name
+                                Location    = "Executavel: $exe"
+                                Tag         = @{ Path = $key.PSPath; ValueName = $val }
+                            })
                         }
                     }
                 }
             }
-            # --- 7. Caminhos de Aplicativos Invalidos (App Paths) [Estilo CCleaner] ---
-            # Verifica atalhos de execucao (ex: digitar 'firefox' no executar) que apontam para nada.
+
+            # --- 7. Caminhos de Aplicativos Invalidos (App Paths) ---
             $appPathsKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
             if (Test-Path $appPathsKey) {
                 Get-ChildItem -Path $appPathsKey -ErrorAction SilentlyContinue | ForEach-Object {
-                    $defaultVal = $_.GetValue($null) # Valor (Padrao)
+                    $defaultVal = $_.GetValue($null)
                     if ($defaultVal -and ($defaultVal -match "\.exe") -and -not (Test-Path -LiteralPath ($defaultVal -replace '"','') -ErrorAction SilentlyContinue)) {
-                        $res.Add(@{ 
-                            Type = "App Path Invalido"; 
-                            Path = $_.PSPath; 
-                            DisplayPath = $_.PSChildName; 
-                            Location = $defaultVal; 
-                            Tag = $_.PSPath 
+                        $res.Add(@{
+                            Type        = "App Path Invalido"
+                            Path        = $_.PSPath
+                            DisplayPath = $_.PSChildName
+                            Location    = $defaultVal
+                            Tag         = $_.PSPath
                         })
                     }
                 }
             }
 
-            # --- 8. Regras de Firewall Obsoletas [Estilo CCleaner] ---
-            # Remove regras de firewall de programas que ja foram desinstalados.
+            # --- 8. Regras de Firewall Obsoletas ---
             $firewallKey = "HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
             if (Test-Path $firewallKey) {
                 $fwRules = Get-Item -Path $firewallKey
                 foreach ($ruleName in $fwRules.GetValueNames()) {
                     $ruleValue = $fwRules.GetValue($ruleName)
-                    # O valor se parece com: "v2.10|Action=Allow|Active=TRUE|Dir=In|App=C:\Pasta\App.exe|..."
                     if ($ruleValue -match "App=([^|]+)") {
                         $appPath = $matches[1]
-                        # Resolve variaveis de ambiente comuns em regras de firewall
                         $expandedPath = $ExecutionContext.InvokeCommand.ExpandString($appPath)
-                        
-                        # Ignora regras de sistema (System32) para seguranca, foca em Program Files/Appdata
                         if ($expandedPath -notlike "*\Windows\System32\*" -and $expandedPath -like "*\*" -and -not (Test-Path -LiteralPath $expandedPath -ErrorAction SilentlyContinue)) {
-                            $res.Add(@{ 
-                                Type = "Regra Firewall Obsoleta"; 
-                                Path = $fwRules.PSPath; 
-                                DisplayPath = "Firewall Rule"; 
-                                Location = $appPath; 
-                                Tag = @{ Path = $fwRules.PSPath; ValueName = $ruleName } 
+                            $res.Add(@{
+                                Type        = "Regra Firewall Obsoleta"
+                                Path        = $fwRules.PSPath
+                                DisplayPath = "Firewall Rule"
+                                Location    = $appPath
+                                Tag         = @{ Path = $fwRules.PSPath; ValueName = $ruleName }
                             })
                         }
                     }
                 }
- # --- 9. Extensoes de Arquivo Nao Usadas (User FileExts) [Igual Imagem] ---
-            # Limpa extensoes em HKCU que nao têm associacao valida (lixo de "Abrir com")
+            }
+
+            # --- 9. Extensoes de Arquivo Nao Usadas (User FileExts) ---
             $fileExtsKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
             if (Test-Path $fileExtsKey) {
                 Get-ChildItem -Path $fileExtsKey -ErrorAction SilentlyContinue | ForEach-Object {
                     $ext = $_.PSChildName
-                    # Verifica se a chave esta "vazia" de sentido (sem UserChoice e sem OpenWithList valido)
                     $hasUserChoice = Test-Path "$($_.PSPath)\UserChoice"
-                    $hasOpenWith = Test-Path "$($_.PSPath)\OpenWithList"
-                    
-                    # Se nao tem escolha de usuario e nem lista de abrir com, ou a lista esta vazia
+                    $hasOpenWith   = Test-Path "$($_.PSPath)\OpenWithList"
                     if (-not $hasUserChoice) {
                         $mruList = $null
                         if ($hasOpenWith) {
                             $mruList = (Get-ItemProperty -Path "$($_.PSPath)\OpenWithList" -Name "MRUList" -ErrorAction SilentlyContinue).MRUList
                         }
-                        
                         if (-not $mruList) {
-                            $res.Add(@{ 
-                                Type = "Extensao nao usada"; 
-                                Path = $_.PSPath; 
-                                DisplayPath = $ext; 
-                                Location = "HKCU\...\FileExts"; 
-                                Tag = $_.PSPath 
+                            $res.Add(@{
+                                Type        = "Extensao nao usada"
+                                Path        = $_.PSPath
+                                DisplayPath = $ext
+                                Location    = "HKCU\...\FileExts"
+                                Tag         = $_.PSPath
                             })
                         }
                     }
                 }
             }
-			}
 
-# --- 10. Erros ActiveX/COM (CLSID) [Modo Turbo .NET] ---
-            # Usa Microsoft.Win32.Registry diretamente para pular a lentidao do PSProvider
+# --- 10. Erros ActiveX/COM (CLSID) - FINAL (COM CONTADOR DE PROTEGIDOS) ---
             $root = [Microsoft.Win32.Registry]::ClassesRoot
             $clsidKey = $root.OpenSubKey("CLSID")
-            
             if ($clsidKey) {
                 $subKeyNames = $clsidKey.GetSubKeyNames()
-                # Otimizacao: Nao varre tudo se tiver muita coisa, ou varre com contador
+                
+                # Identificador de seguranca para Administradores
+                $adminSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+                $protectedCount = 0
+
                 foreach ($name in $subKeyNames) {
                     $subKey = $null
                     try {
-                        $subKey = $clsidKey.OpenSubKey($name)
+                        # Abre apenas para LEITURA
+                        $subKey = $clsidKey.OpenSubKey($name) 
+                        
                         if ($subKey) {
-                            foreach ($serverType in @("InProcServer32", "LocalServer32")) {
-                                $serverKey = $subKey.OpenSubKey($serverType)
-                                if ($serverKey) {
-                                    $path = $serverKey.GetValue("") # Valor padrao
-                                    if (-not [string]::IsNullOrWhiteSpace($path)) {
-                                        # Limpeza rapida de string
-                                        $cleanPath = $path.Replace('"', '').Split('/')[0].Trim()
-                                        
-                                        # Teste de arquivo rapido
-                                        if ($cleanPath.Length -gt 3 -and $cleanPath[1] -eq ':' -and -not [System.IO.File]::Exists($cleanPath)) {
-                                             $res.Add(@{ 
-                                                Type = "Erros ActiveX/COM"; 
-                                                Path = "HKCR\CLSID\$name\$serverType"; 
-                                                DisplayPath = "CLSID Invalido"; 
-                                                Location = $path; 
-                                                Tag = "HKCR:\CLSID\$name" 
-                                            })
+                            $shouldSkip = $false
+
+                            # --- FILTRO DE SEGURANCA ---
+                            try {
+                                $acl = $subKey.GetAccessControl()
+                                $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                                
+                                # 1. Checagem de Dono (Owner)
+                                if ($ownerSid -match "^S-1-5-80-" -or 
+                                    $ownerSid -match "^S-1-5-18$" -or 
+                                    $ownerSid -match "^S-1-5-19$" -or 
+                                    $ownerSid -match "^S-1-5-20$") {
+                                    $shouldSkip = $true
+                                }
+
+                                # 2. Checagem de Permissoes Explicitas
+                                if (-not $shouldSkip) {
+                                    $hasDeleteRight = $false
+                                    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+                                    foreach ($rule in $rules) {
+                                        if ($rule.IdentityReference.Value -eq $adminSid.Value -or 
+                                            $rule.IdentityReference.Value -eq [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+                                            if (($rule.FileSystemRights -band [System.Security.AccessControl.RegistryRights]::Delete) -eq [System.Security.AccessControl.RegistryRights]::Delete -or 
+                                                ($rule.FileSystemRights -band [System.Security.AccessControl.RegistryRights]::FullControl) -eq [System.Security.AccessControl.RegistryRights]::FullControl) {
+                                                if ($rule.AccessControlType -eq "Allow") { $hasDeleteRight = $true }
+                                            }
                                         }
                                     }
-                                    $serverKey.Close()
+                                    if (-not $hasDeleteRight) { $shouldSkip = $true }
+                                }
+                            } catch {
+                                $shouldSkip = $true
+                            }
+
+                            if ($shouldSkip) { 
+                                $protectedCount++
+                                $subKey.Close()
+                                continue 
+                            }
+                            # ---------------------------
+
+                            # Logica Original: Verifica existencia do arquivo
+                            foreach ($serverType in @("InProcServer32","LocalServer32")) {
+                                $serverKey = $null
+                                try {
+                                    $serverKey = $subKey.OpenSubKey($serverType)
+                                    if ($serverKey) {
+                                        $path = $serverKey.GetValue("")
+                                        if (-not [string]::IsNullOrWhiteSpace($path)) {
+                                            $cleanPath = $path.Replace('"','').Split('/')[0].Trim()
+                                            if ($cleanPath.Length -gt 3 -and $cleanPath[1] -eq ':' -and -not [System.IO.File]::Exists($cleanPath)) {
+                                                $res.Add(@{
+                                                    Type        = "Erros ActiveX/COM"
+                                                    Path        = "HKCR\CLSID\$name"
+                                                    DisplayPath = "CLSID Invalido"
+                                                    Location    = $path
+                                                    Tag         = "HKCR:\CLSID\$name"
+                                                })
+                                            }
+                                        }
+                                        $serverKey.Close()
+                                    }
+                                } catch {
+                                    if ($serverKey) { $serverKey.Close() }
                                 }
                             }
                             $subKey.Close()
                         }
-                    } catch {}
+                    } catch {
+                        if ($subKey) { $subKey.Close() }
+                    }
                 }
                 $clsidKey.Close()
+                
+                # Feedback visual no log para o usuario saber que o filtro esta ativo
+                if ($protectedCount -gt 0) {
+                    Update-Status " ... Info: $protectedCount chaves de sistema protegidas foram ignoradas por seguranca."
+                }
             }
-            # Popula a lista
+
+            # --- POPULA A LISTA NA UI ---
             $i = 1
             foreach ($issue in $res) {
                 $item = New-Object System.Windows.Forms.ListViewItem($i.ToString())
-                $item.SubItems.Add($issue.Type) | Out-Null
-                $item.SubItems.Add($issue.DisplayPath) | Out-Null
-                $item.SubItems.Add($issue.Location) | Out-Null
+                $item.SubItems.Add($issue.Type)          | Out-Null
+                $item.SubItems.Add($issue.DisplayPath)   | Out-Null
+                $item.SubItems.Add($issue.Location)      | Out-Null
                 $item.Tag = $issue.Tag
                 $item.Checked = $true
                 $regCleanerListView.Items.Add($item) | Out-Null
@@ -3327,16 +3486,19 @@ function Analyze-RegistryIssues {
             $regCleanerListView.EndUpdate()
             $regCleanerListView.AutoResizeColumns(1)
         }
-        
+
         if ($regCleanerListView.Items.Count -gt 0) {
             $backupRegButton.Enabled = $true
-            $cleanRegButton.Enabled = $true
+            $cleanRegButton.Enabled  = $true
+        } else {
+             # Desabilita se a lista estiver vazia
+            $backupRegButton.Enabled = $false
+            $cleanRegButton.Enabled  = $false
         }
+
         $analyzeRegButton.Enabled = $true
-        $count = $regCleanerListView.CheckedItems.Count
-        $regCleanerSummaryLabel.Text = "Total de itens selecionados: $count"
+        $regCleanerSummaryLabel.Text = "Total de itens selecionados: $($regCleanerListView.CheckedItems.Count)"
     }
-    $analyzeRegButton.Enabled = $true
 }
 
 function Backup-SelectedRegistryIssues {
@@ -3375,107 +3537,225 @@ function Backup-SelectedRegistryIssues {
     }
 }
 
+function Set-RegistryKeyFullControl {
+    param ([string]$RegPath)
+    try {
+        # 1. Ativa privilegios
+        [TokenPrivileges]::EnablePrivilege("SeTakeOwnershipPrivilege") | Out-Null
+        [TokenPrivileges]::EnablePrivilege("SeRestorePrivilege") | Out-Null
+        
+        # 2. Logica de resolucao de caminho fisico (HKCR -> HKLM)
+        # Remove prefixos estranhos do PSProvider
+        $cleanPath = $RegPath -replace "Microsoft.PowerShell.Core\\Registry::", ""
+        
+        # Se for HKCR (Classes Root), 99% das vezes a permissao bloqueada esta no HKLM
+        if ($cleanPath -match "^HKCR:|^HKEY_CLASSES_ROOT") {
+            $subPath = $cleanPath -replace "^HKCR:\\|^HKCR:|^HKEY_CLASSES_ROOT\\", ""
+            $hklmPath = "HKEY_LOCAL_MACHINE\SOFTWARE\Classes\$subPath"
+            
+            # Se existir no HKLM, mudamos o alvo para la, pois e la que o ACL vive
+            if (Test-Path "Registry::$hklmPath") {
+                $cleanPath = $hklmPath
+            }
+        }
+        
+        # Normaliza para padrao .NET
+        $cleanPath = $cleanPath -replace "HKLM:", "HKEY_LOCAL_MACHINE"
+        $cleanPath = $cleanPath -replace "HKCU:", "HKEY_CURRENT_USER"
+        $cleanPath = $cleanPath -replace "HKCR:", "HKEY_CLASSES_ROOT"
+        
+        $psPath = "Registry::$cleanPath"
+
+        # 3. Executa a troca de dono no caminho FISICO real
+        $adminSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+        $adminAccount = $adminSid.Translate([System.Security.Principal.NTAccount])
+        
+        $acl = Get-Acl -Path $psPath -ErrorAction Stop
+        $acl.SetOwner($adminSid)
+        $rule = New-Object System.Security.AccessControl.RegistryAccessRule($adminAccount, "FullControl", "ContainerInherit, ObjectInherit", "None", "Allow")
+        $acl.SetAccessRule($rule)
+        
+        Set-Acl -Path $psPath -AclObject $acl -ErrorAction Stop
+        
+        # Retorna o caminho fisico corrigido para que o comando de deletar use o mesmo
+        return $cleanPath
+    } catch {
+        Update-Status "Falha de permissao em $RegPath : $($_.Exception.Message)"
+        return $null
+    }
+}
+
 function Clean-SelectedRegistryIssues {
     $items = $regCleanerListView.CheckedItems
     if ($items.Count -eq 0) { return }
-    
-    if (-not (Confirm-Action "Apagar $($items.Count) itens do registro?")) { return }
-    
-    $cleanRegButton.Enabled = $false
-    
-    Run-Task "Limpeza de Itens do Registro" {
-        # Garante o drive HKCR
-        if (-not (Get-PSDrive -Name HKCR -ErrorAction SilentlyContinue)) {
-            New-PSDrive -Name HKCR -PSProvider Registry -Root HKEY_CLASSES_ROOT -ErrorAction SilentlyContinue | Out-Null
-        }
 
-        $errosCount = 0
-        
-        # Ordena por tamanho para tentar apagar filhos antes dos pais
+    if (-not (Confirm-Action "Executar Limpeza profunda?`n`nIsso usara privilegios de Posse (Ownership) para apagar os itens protegidos.")) { return }
+
+    $cleanRegButton.Enabled = $false
+
+    Run-Task "Limpeza profunda do Registro" {
+        [TokenPrivileges]::EnablePrivilege("SeTakeOwnershipPrivilege") | Out-Null
+        [TokenPrivileges]::EnablePrivilege("SeRestorePrivilege") | Out-Null
+
+        $cleaned = 0
+        $failed = 0
+
+        # Ordena pelo tamanho do texto para tentar apagar subchaves antes das chaves pai (embora reg delete /f resolva isso)
         foreach ($item in ($items | Sort-Object { $_.SubItems[2].Text.Length } -Descending)) {
             $tagData = $item.Tag
-            $pathDisplay = if ($tagData -is [hashtable]) { $tagData.Path } else { $tagData }
-            $deletedSuccessfully = $false
+            $pathDisplay = if ($tagData -is [hashtable]) { $tagData.ValueName } else { $tagData }
+            
+            # --- CORREcÃO 1: Normalizacão dos Caminhos ---
+            # $rawPath: Caminho original (pode conter Microsoft.PowerShell.Core\Registry::...)
+            $rawPath = if ($tagData -is [hashtable]) { $tagData.Path } else { $tagData }
+            
+            # $cleanRegPath: Remove o prefixo do provedor do PowerShell para uso com ferramentas externas
+            $cleanRegPath = $rawPath -replace "Microsoft.PowerShell.Core\\Registry::", ""
 
-            try {
-                # --- LÓGICA ESPECIAL PARA HKCR (CLSID/ActiveX) ---
-                if ($tagData -is [string] -and $tagData -match "(?i)^HKCR") {
-                    
-                    # 1. Limpa o caminho para formato .NET
-                    $netPath = $tagData -replace "(?i)^HKCR:\\?", ""
-                    
-                    # 2. Tentativa Principal via .NET (HKCR)
-                    try { [Microsoft.Win32.Registry]::ClassesRoot.DeleteSubKeyTree($netPath, $false) } catch {}
+            # $regExePath: Formato OBRIGATÓRIO para o comando 'reg delete' (HKEY_...)
+            # O cmd/reg.exe não entende HKCU: ou HKLM: com dois pontos
+            $regExePath = $cleanRegPath -replace "^HKLM:\\", "HKEY_LOCAL_MACHINE\" `
+                                        -replace "^HKCU:\\", "HKEY_CURRENT_USER\" `
+                                        -replace "^HKCR:\\", "HKEY_CLASSES_ROOT\" `
+                                        -replace "^HKLM:", "HKEY_LOCAL_MACHINE" `
+                                        -replace "^HKCU:", "HKEY_CURRENT_USER" `
+                                        -replace "^HKCR:", "HKEY_CLASSES_ROOT"
 
-                    # 3. VERIFICAcaO REAL (O Pulo do Gato)
-                    # Verifica se a chave MORREU mesmo. Se ela abrir, e porque ainda existe.
-                    $check = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($netPath)
-                    
-                    if ($check) {
-                        $check.Close() # Fecha para nao travar
-                        
-                        # FALHA SILENCIOSA DETECTADA: Tenta apagar na origem FiSICA (HKLM)
-                        # HKCR e apenas um espelho de HKLM\Software\Classes
-                        $physicalPath = "Software\Classes\$netPath"
-                        try {
-                            # Tenta abrir em modo escrita (true) e apagar de HKLM
-                            $hklmKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($physicalPath, $true)
-                            if ($hklmKey) {
-                                $hklmKey.Close()
-                                [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($physicalPath, $false)
-                            }
-                        } catch {}
-                        
-                        # Verifica de novo após tentativa no HKLM
-                        $finalCheck = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($netPath)
-                        if ($finalCheck) {
-                            $finalCheck.Close()
-                            $deletedSuccessfully = $false
-                        } else {
-                            $deletedSuccessfully = $true
+            Update-Status "Analisando: $pathDisplay"
+            [System.Windows.Forms.Application]::DoEvents()
+
+            # --- CORREcÃO CRÍTICA: REMOcÃO DA VALIDAcÃO 'TEST-PATH' ---
+            # A validacão prévia foi removida pois falha com chaves HKCR/CLSID virtuais,
+            # impedindo a limpeza de itens que realmente existem.
+            # Agora tentamos limpar direto.
+
+            # ============================================================
+            # VALIDACAO 2: Para CLSID, testa permissao antes de tentar
+            # (BLOCO ORIGINAL MANTIDO CONFORME SOLICITADO)
+            # ============================================================
+            if ($rawPath -like "*CLSID*") {
+                $canDelete = $false
+                try {
+                    $regKeyPath = $rawPath -replace "^HKCR:\\", "" `
+                                           -replace "^HKLM:\\SOFTWARE\\Classes\\", "" `
+                                           -replace "^HKCU:\\SOFTWARE\\Classes\\", "" `
+                                           -replace "^Microsoft.PowerShell.Core\\Registry::HKEY_CLASSES_ROOT\\", ""
+
+                    $testKey = $null
+                    try {
+                        $testKey = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey(
+                            $regKeyPath,
+                            [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+                            [System.Security.AccessControl.RegistryRights]::ReadPermissions
+                        )
+
+                        if ($testKey) {
+                            try {
+                                $acl = $testKey.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+                                $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+                                $adminsSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+
+                                foreach ($rule in $acl.Access) {
+                                    if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {
+                                        $identity = $rule.IdentityReference
+                                        if ($identity -eq $currentUser -or $identity -eq $adminsSid) {
+                                            $rights = $rule.RegistryRights
+                                            if (($rights -band [System.Security.AccessControl.RegistryRights]::Delete) -or
+                                                ($rights -band [System.Security.AccessControl.RegistryRights]::FullControl)) {
+                                                $canDelete = $true
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch { $canDelete = $false }
+                            $testKey.Close()
                         }
-                    } else {
-                        $deletedSuccessfully = $true
-                    }
+                    } catch { $canDelete = $false }
+                } catch { $canDelete = $false }
+
+                if (-not $canDelete) {
+                    Update-Status "   -> FALHA: Chave protegida pelo sistema (sem permissao Delete)"
+                    $failed++
+                    continue
                 }
-                # --- LÓGICA PADRaO (HKLM / HKCU) ---
-                else {
-                    if ($tagData -is [string]) {
-                        if (Test-Path $tagData) {
-                            Remove-Item -Path $tagData -Recurse -Force -ErrorAction Stop
-                        }
-                    } elseif ($tagData -is [hashtable]) {
-                         Remove-ItemProperty -Path $tagData.Path -Name $tagData.ValueName -Force -ErrorAction Stop
-                    }
-                    # Se nao deu erro no Stop acima, assumimos sucesso
-                    $deletedSuccessfully = $true
-                }
-            } catch {
-                $deletedSuccessfully = $false
-                $pathDisplay = "$pathDisplay (Erro: $($_.Exception.Message))"
             }
 
-            # --- LOG E CONTABILIDADE FINAL ---
-            if ($deletedSuccessfully) {
-                Update-Status "OK: $pathDisplay"
+            # ============================================================
+            # Tenta liberar a chave e obtem o caminho fisico corrigido
+            # ============================================================
+            # Passamos o path original, a funcão Set-RegistryKeyFullControl lida com a traducão
+            $physicalPath = Set-RegistryKeyFullControl -RegPath $rawPath
+
+            # Se a funcão retornar nulo (falha) ou vazio, usamos nossa versão normalizada $regExePath
+            if ([string]::IsNullOrWhiteSpace($physicalPath)) {
+                $physicalPath = $regExePath
             } else {
-                $errosCount++
-                # Agora o log vai mostrar a verdade
-                Update-Status "FALHA (Persistente/Permissao): $pathDisplay"
+                # Garante que o retorno da funcão de permissão também esteja limpo para o REG.EXE
+                $physicalPath = $physicalPath -replace "Microsoft.PowerShell.Core\\Registry::", ""
+            }
+
+            # ============================================================
+            # EXECUcÃO DA LIMPEZA (Com Fallback)
+            # ============================================================
+            try {
+                $cmdSuccess = $false
+                
+                # TENTATIVA 1: Usando CMD / REG.EXE (Método Original)
+                # Adicionada flag /f (force) explicitamente caso não estivesse
+                if ($tagData -is [hashtable]) {
+                    # Caso de VALORES
+                    $valName = $tagData.ValueName
+                    $res = cmd.exe /c "reg delete `"$physicalPath`" /v `"$valName`" /f 2>&1"
+                    if ($LASTEXITCODE -eq 0) { $cmdSuccess = $true }
+                } else {
+                    # Caso de CHAVES
+                    $res = cmd.exe /c "reg delete `"$physicalPath`" /f 2>&1"
+                    if ($LASTEXITCODE -eq 0) { $cmdSuccess = $true }
+                }
+
+                if ($cmdSuccess) {
+                    Update-Status "   -> SUCESSO: Removido."
+                    $cleaned++
+                } else {
+                    # TENTATIVA 2: Fallback para PowerShell Nativo (Caso o caminho do REG.EXE esteja errado ou CMD falhe)
+                    # Isso resolve casos onde caracteres especiais confundem o cmd.exe
+                    try {
+                        if ($tagData -is [hashtable]) {
+                            Remove-ItemProperty -Path $rawPath -Name $tagData.ValueName -Force -ErrorAction Stop
+                        } else {
+                            Remove-Item -Path $rawPath -Recurse -Force -ErrorAction Stop
+                        }
+                        Update-Status "   -> SUCESSO (Via PowerShell): Removido."
+                        $cleaned++
+                    } catch {
+                        # Se ambos falharem, reporta o erro original do CMD para debug
+                        $errInfo = if ($res) { $res.Trim() } else { $_.Exception.Message }
+                        Update-Status "   -> FALHA: $errInfo"
+                        $failed++
+                    }
+                }
+
+            } catch {
+                Update-Status "   -> ERRO CRITICO: $($_.Exception.Message)"
+                $failed++
             }
         }
-        
-        if ($errosCount -gt 0) {
-            Update-Status "RESUMO: $errosCount itens nao puderam ser apagados. Eles podem ser protegidos pelo TrustedInstaller ou Antivirus."
-        } else {
-            Update-Status "Sucesso: Todos os itens selecionados foram limpos."
+
+        Update-Status "===================================================="
+        Update-Status "Limpeza concluida!"
+        Update-Status "Removidos com sucesso: $cleaned"
+        if ($failed -gt 0) {
+            Update-Status "Falhas (protegidos ou inacessiveis): $failed"
         }
-        
-        # Re-analisa para atualizar a lista visualmente
-        Analyze-RegistryIssues
+        Update-Status "===================================================="
+
+        Analyze-RegistryIssues 
     }
+
     $cleanRegButton.Enabled = $true
 }
+
 
 function Populate-AppsTreeView {
     $appsTreeView.Nodes.Clear()
@@ -4238,6 +4518,14 @@ $runCurrentTabButton.AutoSize = $true; $runCurrentTabButton.AutoSizeMode = [Syst
 $runAllButton = New-Object System.Windows.Forms.Button; $runAllButton.Text = "Executar Tudo"; $runAllButton.Dock = "Left"
 $runAllButton.AutoSize = $true; $runAllButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $runAllButton.Padding = New-Object System.Windows.Forms.Padding(15,0,15,0)
 
+$copyLogButton = New-Object System.Windows.Forms.Button; $copyLogButton.Text = "Copiar Log"; $copyLogButton.Dock = "Right"
+$copyLogButton.AutoSize = $true; $copyLogButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $copyLogButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
+$copyLogButton.Add_Click({
+    if (-not [string]::IsNullOrWhiteSpace($statusBox.Text)) {
+        try { [System.Windows.Forms.Clipboard]::SetText($statusBox.Text); Update-Status "INFO: Log copiado para a area de transferencia." } catch { Update-Status "ERRO ao copiar: $($_.Exception.Message)" }
+    } else { [System.Windows.Forms.MessageBox]::Show("O log esta vazio.", "Aviso", "OK", "Warning") }
+})
+
 # Botoes Direita (Fechar/Log)
 $clearLogButton = New-Object System.Windows.Forms.Button; $clearLogButton.Text = "Limpar Log"; $clearLogButton.Dock = "Right"
 $clearLogButton.AutoSize = $true; $clearLogButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $clearLogButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
@@ -4257,7 +4545,7 @@ $shutdownLabel.TextAlign = "MiddleCenter"
 # Adicionamos o contador ao painel
 $mainButtonPanel.Controls.Add($shutdownLabel)
 
-$mainButtonPanel.Controls.AddRange(@($runAllButton, $runCurrentTabButton, $clearLogButton, $closeButtonMain))
+$mainButtonPanel.Controls.AddRange(@($runAllButton, $runCurrentTabButton, $copyLogButton, $clearLogButton, $closeButtonMain))
 $stopOnFailCheckBox = New-Object System.Windows.Forms.CheckBox
 $stopOnFailCheckBox.Text = "Parar na primeira falha"
 $stopOnFailCheckBox.Dock = "Right"
@@ -4271,8 +4559,7 @@ $statusGroup.Dock = "Fill"
 $mainAreaPanel.Controls.AddRange(@($statusGroup, $tabControl))
 $form.Controls.AddRange(@($mainAreaPanel, $titleBar, $mainButtonPanel))
 
-$script:controlsToToggle = @($tabControl, $runAllButton, $runCurrentTabButton, $scanChocoButton, $updateChocoButton, $scanRegButton, $searchForUpdateButton, $uninstallRegButton, $clearLogButton, $analyzeRegButton, $backupRegButton, $windowsFeaturesListView, $cleanRegButton)
-
+$script:controlsToToggle = @($tabControl, $runAllButton, $runCurrentTabButton, $copyLogButton, $scanChocoButton, $updateChocoButton, $scanRegButton, $searchForUpdateButton, $uninstallRegButton, $clearLogButton, $analyzeRegButton, $backupRegButton, $windowsFeaturesListView, $cleanRegButton)
 # --- LOGICA PRINCIPAL E EVENTOS ---
 
 # =================================================================================================
@@ -4555,7 +4842,7 @@ $appsTreeView.Add_AfterCheck({
             $allChecked = $true
             foreach($child in $p.Nodes) { if (-not $child.Checked) { $allChecked = $false; break } }
             $p.Checked = $allChecked
-            # Dica visual: Se não estiver tudo marcado, muda a cor do texto do Pai para Salmon
+            # Dica visual: Se nao estiver tudo marcado, muda a cor do texto do Pai para Salmon
             if (-not $allChecked -and ($p.Nodes | Where-Object { $_.Checked })) { $p.ForeColor = [System.Drawing.Color]::Salmon }
             else { $p.ForeColor = [System.Drawing.Color]::White }
             $p = $p.Parent
@@ -4718,7 +5005,7 @@ $tabControl.Add_SelectedIndexChanged({
     # --- LÓGICA 2: Aba de Softwares (Lista de Apps Instalados) ---
     elseif ($currentTabName -eq "Softwares" -and (-not $script:softwaresTabHasBeenAnalyzed)) {
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        Update-Status "Carregando lista completa de softwares e atualizações..."
+        Update-Status "Carregando lista completa de softwares e atualizacões..."
         [System.Windows.Forms.Application]::DoEvents()
 
         # 1. Atualiza a lista de programas instalados no Windows (Registro/Store)
@@ -4727,7 +5014,7 @@ $tabControl.Add_SelectedIndexChanged({
         # 2. Busca apps desatualizados no Chocolatey
         Scan-OutdatedChocoApps 
         
-        # 3. Sincroniza as cores (Verde/Branco) da árvore de instalação com base no que foi encontrado
+        # 3. Sincroniza as cores (Verde/Branco) da arvore de instalacao com base no que foi encontrado
         Populate-AppsTreeView
         
         $script:softwaresTabHasBeenAnalyzed = $true

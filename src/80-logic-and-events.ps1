@@ -130,6 +130,7 @@ $debloatTasks.Keys | ForEach-Object { $debloatCheckedListBox.Items.Add($_, $fals
 $endpointSecurityTasks.Keys | ForEach-Object { $endpointSecurityCheckedListBox.Items.Add($_, $false) }
 Register-AZRunHandlers
 Build-AZHome   # aba Home: templates e botoes de acao rapida
+Build-AZDriversTab   # aba Drivers: inventario, verificacao de versoes e download
 Add-ListViewColumns $bloatwarePanel.Control @("(#)", "Nome", "Status")
 
 

@@ -268,8 +268,8 @@ function Set-AZTabIcons {
         $useMdl2 = $fonts -contains 'Segoe MDL2 Assets'
         $fontName = if ($useMdl2) { 'Segoe MDL2 Assets' } else { 'Segoe UI Symbol' }
         # Ordem = ordem das abas. (MDL2 / alternativa Unicode caso a fonte nao exista)
-        $mdl2 = @(0xE80F, 0xE713, 0xE74D, 0xE771, 0xE71D, 0xE945, 0xEA18, 0xE734, 0xE8FD)
-        $uni  = @(0x2302, 0x2699, 0x2702, 0x270E, 0x25A3, 0x26A1, 0x26E8, 0x2605, 0x2630)
+        $mdl2 = @(0xE80F, 0xE713, 0xE74D, 0xE771, 0xE71D, 0xE772, 0xE945, 0xEA18, 0xE734, 0xE8FD)
+        $uni  = @(0x2302, 0x2699, 0x2702, 0x270E, 0x25A3, 0x2328, 0x26A1, 0x26E8, 0x2605, 0x2630)
         $codes = if ($useMdl2) { $mdl2 } else { $uni }
         $script:tabGlyphs = @($codes | ForEach-Object { [string][char]$_ })
         $script:tabGlyphFontName = $fontName
@@ -308,6 +308,7 @@ function Apply-AZTheme {
     Set-AZTabIcons
     Set-AZTreeRunIcons
     try { Build-AZHome } catch { }   # recolore os icones da Home
+    try { if ($script:drvInstalled.Count -gt 0) { Update-AZDriversList } } catch { }
     # Cores de status (instalado/atualizacao) dependem do tema: reaplica nas listas ja carregadas
     try {
         $warn = Get-AZSemanticColor 'Warn'

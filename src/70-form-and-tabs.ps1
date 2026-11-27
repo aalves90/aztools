@@ -121,6 +121,8 @@ $script:homePanel = New-Object System.Windows.Forms.FlowLayoutPanel
 $script:homePanel.Dock = "Fill"; $script:homePanel.AutoScroll = $true; $script:homePanel.WrapContents = $true; $script:homePanel.FlowDirection = "LeftToRight"
 $script:homePanel.Padding = New-Object System.Windows.Forms.Padding(10)
 $homeTabPage.Controls.Add($script:homePanel)
+$driversTabPage = New-Object System.Windows.Forms.TabPage; $driversTabPage.Text = "Drivers"
+$script:driversTabPage = $driversTabPage
 $systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutencao"
 $filesTabPage = New-Object System.Windows.Forms.TabPage; $filesTabPage.Text = "Limpeza de Arquivos e Registros"
 $personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "(BETA) Personalizacao"
@@ -130,7 +132,7 @@ $endpointSecurityTabPage = New-Object System.Windows.Forms.TabPage; $endpointSec
 $godModeTabPage = New-Object System.Windows.Forms.TabPage; $godModeTabPage.Text = "God Mode"
 $windowsFeaturesTabPage = New-Object System.Windows.Forms.TabPage; $windowsFeaturesTabPage.Text = "(BETA) Recursos do Windows"
 
-$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $personalizationTabPage, $softwaresTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $windowsFeaturesTabPage))
+$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $personalizationTabPage, $softwaresTabPage, $driversTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $windowsFeaturesTabPage))
 Set-AZTabIcons
 
 # --- Criacao e Populacao dos Controles das Abas ---

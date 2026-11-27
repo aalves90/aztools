@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: AZTools-main.ps1 e .sha256 correspondem a src/ ?
+        shell: powershell
+        run: .\build\Build-AZTools.ps1 -Check
+
+      - name: Analise estatica (informativa)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          Invoke-ScriptAnalyzer -Path src -Recurse -Severity Error | Format-Table RuleName, ScriptName, Line, Message -AutoSize
+
+      - name: Compilar o launcher (AZTools.exe)
+        shell: powershell
+        run: .\build\Build-Launcher.ps1
+
+      - name: Teste do launcher (baixa, confere hash e guarda em cache)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          .\build\Build-Launcher.ps1 -TestBuild
+          $env:AZTOOLS_TEST_ROOT = Join-Path $env:RUNNER_TEMP 'azcache'
+          $p = Start-Process .\dist\AZTools-test.exe -ArgumentList '--check' -Wait -PassThru -NoNewWindow
+          exit $p.ExitCode

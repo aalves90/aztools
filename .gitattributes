@@ -1,0 +1,12 @@
+# Finais de linha fixos em LF: o hash SHA256 do AZTools-main.ps1 precisa ser identico em qualquer maquina/CI
+*.ps1    text eol=lf
+*.psm1   text eol=lf
+*.sha256 text eol=lf
+*.json   text eol=lf
+*.txt    text eol=lf
+*.md     text eol=lf
+*.cs     text eol=lf
+*.wxs    text eol=lf
+*.yml    text eol=lf
+*.manifest text eol=lf
+*.ico    binary

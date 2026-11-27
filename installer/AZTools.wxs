@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  MSI do AZTools (WiX v4/v5). Instala so o launcher AZTools.exe; ele baixa e atualiza o script sozinho.
+  Compilar:  .\build\Build-Installer.ps1   (ou veja .github\workflows\release.yml)
+  Variaveis: Version (x.y.z), ExePath, IconPath
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AZTools || CDW" Manufacturer="AZCorp Tech" Version="$(Version)"
+           UpgradeCode="6F1D2C7E-5B8A-4E43-9C31-2A7D4B9E8F10" Scope="perMachine" InstallerVersion="500" Language="1046">
+
+    <SummaryInformation Description="AZTools || CDW - launcher com atualizacao automatica" />
+    <MajorUpgrade DowngradeErrorMessage="Ja existe uma versao mais nova do AZTools instalada." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AZTools.ico" SourceFile="$(IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AZTools.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="AZTools" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <Component Id="AZToolsExe">
+        <File Id="AZToolsExeFile" Source="$(ExePath)" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="AZTools || CDW"
+                    Description="AZTools || CDW" WorkingDirectory="INSTALLFOLDER" Icon="AZTools.ico" Advertise="no" />
+        </File>
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="AZTools" Level="1">
+      <ComponentGroupRef Id="AppComponents" />
+    </Feature>
+  </Package>
+</Wix>

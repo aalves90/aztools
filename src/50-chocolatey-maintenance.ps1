@@ -1,0 +1,1316 @@
+﻿# --- Chocolatey: consultas de versao (usadas pela UI e por tarefas em segundo plano) ---
+function Invoke-NativeCapture {
+    # Executa um programa externo capturando a saida, SEM travar a interface e com TIMEOUT
+    # (um 'choco' preso por rede ruim nao congela mais o AZTools). Retorna {ExitCode, Lines}.
+    param([string]$FilePath, [string[]]$Arguments = @(), [int]$TimeoutSec = 180, [hashtable]$Environment = @{})
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = (($Arguments | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    foreach ($ek in $Environment.Keys) { $psi.EnvironmentVariables["$ek"] = "$($Environment[$ek])" }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $p.HasExited) {
+        if ($sw.Elapsed.TotalSeconds -gt $TimeoutSec) {
+            try { $p.Kill() } catch {}
+            throw "Tempo limite excedido ($TimeoutSec s) executando '$([System.IO.Path]::GetFileName($FilePath)) $($Arguments -join ' ')'."
+        }
+        try { [System.Windows.Forms.Application]::DoEvents() } catch {}   # em job nao ha formulario: ignora
+        Start-Sleep -Milliseconds 100
+    }
+    $p.WaitForExit()
+    return [pscustomobject]@{ ExitCode = $p.ExitCode; Lines = @($outTask.Result -split "\r?\n" | Where-Object { $_ -ne '' }); ErrLines = @($errTask.Result -split "\r?\n" | Where-Object { $_ -ne '' }) }
+}
+
+function Get-ChocoOutdatedList {
+    # Retorna objetos {Name, Current, Available} dos pacotes com versao nova disponivel.
+    $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
+    if (-not (Test-Path $chocoExe)) { return @() }
+    $list = New-Object System.Collections.Generic.List[object]
+    try {
+        $r = Invoke-NativeCapture -FilePath $chocoExe -Arguments @('outdated', '-r', '--ignore-pinned') -TimeoutSec 240
+        foreach ($line in $r.Lines) {
+            $parts = "$line".Split('|')
+            if ($parts.Count -ge 3 -and $parts[0] -and $parts[1] -match '^\d') {
+                $list.Add([pscustomobject]@{ Name = $parts[0]; Current = $parts[1]; Available = $parts[2] })
+            }
+        }
+    } catch { Update-Status "AVISO: falha ao consultar 'choco outdated': $($_.Exception.Message)" }
+    return $list.ToArray()
+}
+
+function Get-ChocoInstalledMap {
+    # Retorna hashtable pacote -> versao instalada (somente pacotes do Chocolatey).
+    $map = @{}
+    $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
+    if (-not (Test-Path $chocoExe)) { return $map }
+    try {
+        $r = Invoke-NativeCapture -FilePath $chocoExe -Arguments @('list', '--local-only', '-r') -TimeoutSec 120
+        foreach ($line in $r.Lines) {
+            $p = "$line".Split('|')
+            if ($p.Count -ge 2 -and $p[0]) { $map[$p[0].ToLower()] = $p[1] }
+        }
+    } catch { Update-Status "AVISO: falha ao listar pacotes do Chocolatey: $($_.Exception.Message)" }
+    return $map
+}
+
+function Search-ChocoPackages {
+    # Busca pacotes no repositorio do Chocolatey (usada no dialogo "Adicionar Software")
+    param([string]$Term)
+    $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
+    if (-not (Test-Path $chocoExe)) { throw "Chocolatey nao esta instalado." }
+    if ($Term -notmatch '^[\w\.\- ]{2,60}$') { throw "Termo de busca invalido." }
+    $r = Invoke-NativeCapture -FilePath $chocoExe -Arguments @('search', $Term, '-r', '--limit-output', '--page-size', '25') -TimeoutSec 60
+    foreach ($line in $r.Lines) {
+        $p = "$line".Split('|')
+        if ($p.Count -ge 2 -and $p[0] -and $p[1] -match '^\d') { [pscustomobject]@{ Id = $p[0]; Version = $p[1] } }
+    }
+}
+
+function Report-ChocoUpdates {
+    Update-Status "--> Consultando novas versoes no Chocolatey (pode levar alguns segundos)..."
+    if (-not (Test-Path "$env:ProgramData\chocolatey\bin\choco.exe")) { throw "Chocolatey nao esta instalado." }
+    $outdated = @(Get-ChocoOutdatedList)
+    if ($outdated.Count -eq 0) {
+        Update-Status "--> Todos os aplicativos gerenciados pelo Chocolatey estao atualizados."
+        return
+    }
+    Update-Status "--> $($outdated.Count) aplicativo(s) com nova versao disponivel:"
+    foreach ($o in $outdated) { Update-Status "    - $($o.Name): $($o.Current) -> $($o.Available)" }
+}
+
+function Update-AllChocoApps {
+    Ensure-ChocolateyIsInstalled | Out-Null
+    $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
+    Update-Status "--> Executando: choco upgrade all (pode demorar)..."
+    & $chocoExe upgrade all -y -r --ignore-pinned | ForEach-Object { if ($_) { Update-Status "    $_" } }
+    # 0 = ok; 1641/3010 = ok com reinicializacao pendente
+    if ($LASTEXITCODE -in @(1641, 3010)) { $script:rebootRequired = $true }
+    elseif ($LASTEXITCODE -ne 0) { throw "choco upgrade all terminou com codigo $LASTEXITCODE." }
+    Update-Status "--> Atualizacao de todos os aplicativos concluida."
+}
+
+function Set-ChocoScanResult($installedMap, $outdated) {
+    # Aplica o resultado do 'choco list/outdated' na interface (thread da interface)
+    $script:chocoInstalledMap = if ($installedMap) { $installedMap } else { @{} }
+    $script:chocoOutdatedMap = @{}
+    $outdated = @($outdated)
+    $warn = Get-AZSemanticColor 'Warn'
+    $chocoUpdatesListView.BeginUpdate()
+    try {
+        $chocoUpdatesListView.Items.Clear()
+        $rows = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
+        $i = 1
+        foreach ($o in $outdated) {
+            $script:chocoOutdatedMap[$o.Name.ToLower()] = $o.Available
+            $item = New-Object System.Windows.Forms.ListViewItem($i.ToString())
+            [void]$item.SubItems.Add($o.Name); [void]$item.SubItems.Add($o.Current); [void]$item.SubItems.Add($o.Available)
+            $item.ForeColor = $warn
+            $item.Checked = $true
+            $rows.Add($item)
+            $i++
+        }
+        $chocoUpdatesListView.Items.AddRange($rows.ToArray())
+    } finally { $chocoUpdatesListView.EndUpdate() }
+    $chocoUpdatesListView.AutoResizeColumns(1)
+    if ($outdated.Count -gt 0) {
+        $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - $($outdated.Count) com nova versao"
+        Update-Status "--> $($outdated.Count) aplicativo(s) com nova versao disponivel (marcados para atualizar)."
+        $updateAllChocoButton.Enabled = $true
+    } else {
+        $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - tudo atualizado"
+        Update-Status "--> Todos os aplicativos gerenciados pelo Chocolatey estao atualizados."
+    }
+}
+
+function Scan-OutdatedChocoApps {
+    # Versao sincrona (usada por tarefas); botao e carregamento da aba usam a versao assincrona.
+    $scanChocoButton.Enabled = $false
+    $updateChocoButton.Enabled = $false
+    $updateAllChocoButton.Enabled = $false
+    Show-LoadingOverlay -Message "Verificando Atualizacoes Chocolatey..."
+    try {
+        $chocoUpdatesListView.Items.Clear()
+        Run-Task "Verificar Desatualizados (Choco)" {
+            if (-not (Test-Path "$env:ProgramData\chocolatey\bin\choco.exe")) {
+                $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - Chocolatey nao instalado"
+                Update-Status "AVISO: Chocolatey nao esta instalado. Instale-o na aba 'Sistema e Manutencao'."
+                return
+            }
+            Set-ChocoScanResult (Get-ChocoInstalledMap) @(Get-ChocoOutdatedList)
+        }
+    }
+    catch { Update-Status "ERRO ao verificar atualizacoes do Chocolatey: $($_.Exception.Message)" }
+    finally {
+        Hide-LoadingOverlay
+        $scanChocoButton.Enabled = $true
+        $updateChocoButton.Enabled = ($chocoUpdatesListView.CheckedItems.Count -gt 0)
+    }
+}
+
+# Consulta ao Chocolatey em runspace de fundo (AUTOSSUFICIENTE). Retorna um unico hashtable.
+$script:chocoScanWork = {
+    $chocoExe = "$env:ProgramData\chocolatey\bin\choco.exe"
+    if (-not (Test-Path $chocoExe)) { return @{ Missing = $true } }
+    $run = {
+        param($exe, $argLine, $timeoutMs)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe; $psi.Arguments = $argLine
+        $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($timeoutMs)) { try { $p.Kill() } catch {}; throw "Tempo limite excedido: choco $argLine" }
+        $p.WaitForExit()
+        @($o.Result -split "\r?\n" | Where-Object { $_ -ne '' })
+    }
+    $installed = @{}
+    foreach ($line in (& $run $chocoExe 'list --local-only -r' 120000)) {
+        $p = "$line".Split('|'); if ($p.Count -ge 2 -and $p[0]) { $installed[$p[0].ToLower()] = $p[1] }
+    }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($line in (& $run $chocoExe 'outdated -r --ignore-pinned' 240000)) {
+        $p = "$line".Split('|')
+        if ($p.Count -ge 3 -and $p[0] -and $p[1] -match '^\d') { $out.Add([pscustomobject]@{ Name = $p[0]; Current = $p[1]; Available = $p[2] }) }
+    }
+    return @{ Missing = $false; Installed = $installed; Outdated = $out.ToArray() }
+}
+
+function Scan-OutdatedChocoAppsAsync {
+    param([scriptblock]$OnDone, [scriptblock]$OnError)
+    $scanChocoButton.Enabled = $false; $updateChocoButton.Enabled = $false; $updateAllChocoButton.Enabled = $false
+    $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - verificando em segundo plano..."
+    Update-Status "--> Consultando o Chocolatey em segundo plano (a janela continua livre)..."
+    $script:chocoDoneCb = $OnDone; $script:chocoErrCb = $OnError
+    Start-AZAsync -Work $script:chocoScanWork -OnDone {
+        param($r)
+        $scanChocoButton.Enabled = $true
+        $res = if ($r -and $r.Count -gt 0) { $r[0] } else { $null }
+        if (-not $res -or $res.Missing) {
+            $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - Chocolatey nao instalado"
+            Update-Status "AVISO: Chocolatey nao esta instalado. Instale-o na aba 'Sistema e Manutencao'."
+        } else {
+            Set-ChocoScanResult $res.Installed $res.Outdated
+        }
+        $updateChocoButton.Enabled = ($chocoUpdatesListView.CheckedItems.Count -gt 0)
+        if ($script:chocoDoneCb) { & $script:chocoDoneCb }
+    } -OnError {
+        param($m)
+        $scanChocoButton.Enabled = $true
+        $chocoUpdatesGroup.Text = "Aplicativos Gerenciados (Chocolatey) - falha na consulta"
+        Update-Status "ERRO ao consultar o Chocolatey: $m"
+        if ($script:chocoErrCb) { & $script:chocoErrCb }
+    }
+}
+
+# --- Funcoes de suporte (Sistema e Manutencao) ---
+function Show-SystemSummary {
+    $os   = Get-CimInstance Win32_OperatingSystem
+    $cs   = Get-CimInstance Win32_ComputerSystem
+    $bios = Get-CimInstance Win32_BIOS
+    $up   = (Get-Date) - $os.LastBootUpTime
+    Update-Status "--> Maquina: $($env:COMPUTERNAME) | Fabricante/Modelo: $($cs.Manufacturer) $($cs.Model) | Serial: $($bios.SerialNumber)"
+    Update-Status "--> Windows: $($os.Caption) (build $($os.BuildNumber)) | Usuario: $($env:USERNAME)"
+    Update-Status "--> RAM: $([math]::Round($cs.TotalPhysicalMemory/1GB,1)) GB | Uptime: $([int]$up.TotalDays)d $($up.Hours)h $($up.Minutes)m"
+    Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {
+        Update-Status "--> Disco $($_.DeviceID) livre $([math]::Round($_.FreeSpace/1GB,1)) GB de $([math]::Round($_.Size/1GB,1)) GB"
+    }
+    if ($up.TotalDays -ge 14) { Update-Status "AVISO: a maquina esta ligada ha mais de 14 dias; recomenda-se reiniciar." }
+}
+
+function Export-SoftwareInventory {
+    $paths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*")
+    $apps = Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
+        Select-Object @{n='Nome';e={$_.DisplayName}}, @{n='Versao';e={$_.DisplayVersion}}, @{n='Fabricante';e={$_.Publisher}} |
+        Sort-Object Nome -Unique
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    $file = Join-Path $desktop ("Inventario-Softwares-{0}-{1}.csv" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd'))
+    $apps | Export-Csv -Path $file -NoTypeInformation -Encoding UTF8 -Delimiter ';'
+    Update-Status "--> Inventario com $(@($apps).Count) aplicativos salvo em: $file"
+}
+
+function Clear-PrintQueue {
+    if (-not (Confirm-Action "Isso vai parar o servico de impressao e APAGAR todos os documentos na fila de impressao. Deseja continuar?")) { return "CANCELADO" }
+    Stop-Service -Name Spooler -Force -ErrorAction Stop
+    $spool = Join-Path $env:windir "System32\spool\PRINTERS"
+    Get-ChildItem -LiteralPath $spool -File -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Start-Service -Name Spooler -ErrorAction Stop
+    Update-Status "--> Fila de impressao limpa e servico Spooler reiniciado."
+}
+
+function Reset-StoreCache {
+    Update-Status "--> Limpando cache da Microsoft Store (wsreset)..."
+    Start-Process -FilePath "wsreset.exe" -WindowStyle Hidden -Wait
+    Start-Sleep -Seconds 3
+    Get-Process -Name "WinStore.App" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Update-Status "--> Cache da Microsoft Store redefinido."
+}
+
+function Update-RegisteredAppsList {
+    # Versao sincrona (usada por botoes/tarefas); o carregamento da aba usa a versao assincrona.
+    $data = @(& $script:installedAppsWork)
+    Set-InstalledAppsData $data
+}
+
+# Coleta (registro + Microsoft Store). AUTOSSUFICIENTE: tambem roda em runspace de fundo.
+# Desempenho: o manifesto de cada app da Store e lido direto do AppxManifest.xml (XmlReader) em vez de
+# Get-AppxPackageManifest (cmdlet, ~50-100 ms por pacote).
+$script:installedAppsWork = {
+    $apps = @{}
+    $list = New-Object System.Collections.Generic.List[object]
+    $paths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+    foreach ($p in $paths) {
+        Get-ChildItem -Path $p -ErrorAction SilentlyContinue | ForEach-Object {
+            $key = $_; $name = $key.GetValue("DisplayName"); $uninstallString = $key.GetValue("UninstallString")
+            if ((-not [string]::IsNullOrWhiteSpace($name)) -and (-not [string]::IsNullOrWhiteSpace($uninstallString)) -and ($key.GetValue("SystemComponent") -ne 1)) {
+                if (-not $apps.ContainsKey($name)) {
+                    $apps[$name] = $true
+                    $list.Add([pscustomobject]@{ Name = $name; Version = $key.GetValue("DisplayVersion"); Publisher = $key.GetValue("Publisher"); UninstallString = $uninstallString; Origin = "Windows" })
+                }
+            }
+        }
+    }
+    try {
+        Get-AppxPackage -PackageTypeFilter Main -ErrorAction SilentlyContinue | Where-Object { $_.SignatureKind -ne "System" -and -not $_.IsFramework -and -not $_.NonRemovable } | ForEach-Object {
+            $app = $_
+            $displayName = $null
+            try {
+                $mf = Join-Path $app.InstallLocation 'AppxManifest.xml'
+                if ($app.InstallLocation -and (Test-Path -LiteralPath $mf)) {
+                    $xr = [System.Xml.XmlReader]::Create($mf)
+                    try { while ($xr.Read()) { if ($xr.NodeType -eq [System.Xml.XmlNodeType]::Element -and $xr.LocalName -eq 'DisplayName') { $displayName = $xr.ReadElementContentAsString(); break } } }
+                    finally { $xr.Close() }
+                }
+            } catch { $displayName = $null }
+            if ([string]::IsNullOrWhiteSpace($displayName) -or $displayName -like 'ms-resource:*') { $displayName = $app.Name }
+            if ((-not [string]::IsNullOrWhiteSpace($displayName)) -and (-not $apps.ContainsKey($displayName))) {
+                $apps[$displayName] = $true
+                $list.Add([pscustomobject]@{ Name = $displayName; Version = "$($app.Version)"; Publisher = $app.Publisher; UninstallString = "winget uninstall $($app.PackageFamilyName)"; Origin = "Microsoft Store" })
+            }
+        }
+    } catch { }
+    $list.ToArray()
+}
+
+function Set-InstalledAppsData($data) {
+    # Aplica o resultado da coleta: cache de nomes + ListView (thread da interface)
+    $script:cachedInstalledApps = [ordered]@{}
+    foreach ($a in @($data)) { if ($a -and $a.Name -and -not $script:cachedInstalledApps.Contains($a.Name)) { $script:cachedInstalledApps[$a.Name] = $a } }
+    $sortedApps = @($script:cachedInstalledApps.Values | Sort-Object Name)
+    $regUpdatesListView.BeginUpdate()
+    try {
+        $regUpdatesListView.Items.Clear()
+        $rows = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
+        $i = 1
+        foreach ($app in $sortedApps) {
+            $item = New-Object System.Windows.Forms.ListViewItem($app.Origin)
+            [void]$item.SubItems.Add($i.ToString()); [void]$item.SubItems.Add($app.Name)
+            [void]$item.SubItems.Add($(if ($app.Version) { "$($app.Version)" } else { "N/D" }))
+            [void]$item.SubItems.Add($(if ($app.Publisher) { "$($app.Publisher)" } else { "N/D" }))
+            $item.Tag = $app.UninstallString
+            $rows.Add($item)
+            $i++
+        }
+        $regUpdatesListView.Items.AddRange($rows.ToArray())   # uma unica insercao em lote
+    } finally { $regUpdatesListView.EndUpdate() }
+    $regUpdatesListView.AutoResizeColumns(1)
+}
+
+function Update-RegisteredAppsListAsync {
+    param([scriptblock]$OnDone, [scriptblock]$OnError)
+    Update-Status "... Lendo aplicativos instalados em segundo plano (Registro e Microsoft Store)..."
+    $script:installedAppsDoneCb = $OnDone
+    Start-AZAsync -Work $script:installedAppsWork -OnDone {
+        param($r)
+        Set-InstalledAppsData @($r)
+        Update-Status "... Aplicativos instalados carregados: $($script:cachedInstalledApps.Count)."
+        if ($script:installedAppsDoneCb) { & $script:installedAppsDoneCb }
+    } -OnError {
+        param($m)
+        Update-Status "AVISO: nao foi possivel listar os aplicativos instalados: $m"
+        if ($script:installedAppsErrCb) { & $script:installedAppsErrCb }
+    }
+    $script:installedAppsErrCb = $OnError
+}
+
+function Update-SelectedChocoApps {
+    $scanChocoButton.Enabled = $false
+    $updateChocoButton.Enabled = $false
+    $selectedItems = $chocoUpdatesListView.CheckedItems
+    if ($selectedItems.Count -eq 0) {
+        Update-Status "Nenhum aplicativo selecionado para atualizar."
+        $scanChocoButton.Enabled = $true
+        return
+    }
+    try {
+        Ensure-ChocolateyIsInstalled | Out-Null
+    } catch {
+        Update-Status "ERRO: Chocolatey nao esta instalado ou falhou ao instalar. A atualizacao foi cancelada."
+        $scanChocoButton.Enabled = $true
+        $updateChocoButton.Enabled = $true
+        return
+    }
+    $chocoExePath = "'$env:ProgramData\chocolatey\bin\choco.exe'"
+$customTasksToRun = [System.Collections.ArrayList]::new()
+$selectedItems | ForEach-Object {
+    $appName = $_.SubItems[1].Text
+    $actionBlock = [scriptblock]::Create("& $chocoExePath upgrade $appName -y -r")
+    # --- CORRECAO APLICADA AQUI ---
+    $customTasksToRun.Add(@{ Name = "Atualizando $appName (Choco)"; Definition = $actionBlock }) | Out-Null
+}
+    Start-Execution -CustomTasks $customTasksToRun
+}
+function Scan-RegistryApps { $scanRegButton.Enabled = $false; $searchForUpdateButton.Enabled = $false; $uninstallRegButton.Enabled = $false; Run-Task "Verificar Apps Instalados (Registro)" { Update-RegisteredAppsList }; $scanRegButton.Enabled = $true }
+
+function Uninstall-SelectedApps { 
+    $uninstallRegButton.Enabled = $false
+    $toUninstall = $regUpdatesListView.CheckedItems
+    if ($toUninstall.Count -eq 0) { $uninstallRegButton.Enabled = $true; return }
+    if (-not (Confirm-Action "Desinstalar $($toUninstall.Count) app(s)?")) { $uninstallRegButton.Enabled = $true; return }
+
+    # Pausa o timer (Correto)
+    $script:shutdownTimer.Stop()
+
+    # --- INICIO DA CORRECAO ---
+    
+    # 1. Criar lista de tarefas para o Start-Execution
+    $customTasksToRun = [System.Collections.ArrayList]::new()
+
+    foreach ($item in $toUninstall) { 
+        $appName = $item.SubItems[2].Text
+        $unStr = $item.Tag
+
+        # 2. Criar o scriptblock para cada desinstalacao.
+        
+		$actionBlock = [scriptblock]::Create(@"
+            if ([string]::IsNullOrWhiteSpace('$unStr')) { throw "String de desinstalacao nao encontrada." }
+
+            `$cmd = ""; `$args = "";
+            `$uninstallString = '$unStr'.Trim('"')
+
+            if (`$uninstallString -match '^(?i)choco uninstall') {
+                `$cmd = "`$env:ProgramData\chocolatey\bin\choco.exe"
+                `$packageName = `$uninstallString.Split(' ')[-1]
+                `$args = "uninstall `$packageName -y"
+                
+                Update-Status "... Executando (Choco): `"`$cmd`" `$args"
+                Start-Process -FilePath `$cmd -ArgumentList `$args -Wait -WindowStyle Hidden -ErrorAction Stop
+
+            } 
+            elseif (`$uninstallString -match '^(?i)winget uninstall') {
+                `$cmd = "winget.exe"
+                `$args = `$uninstallString.Replace('winget ', '') + ' --silent --disable-interactivity --accept-source-agreements'
+
+                Update-Status "... Executando (Winget): `"`$cmd`" `$args"
+                Start-Process -FilePath `$cmd -ArgumentList `$args -Wait -WindowStyle Hidden -ErrorAction Stop
+            }
+            else {
+                if (`$uninstallString -match '^(?i)MsiExec.exe') {
+                    `$cmd = "msiexec.exe"
+                    `$args = `$uninstallString.Substring(11).Trim()
+                } 
+                elseif (`$uninstallString -match '^"([^"]+\.exe)"') {
+                    `$cmd = `$matches[1]
+                    `$args = `$uninstallString.Substring(`$matches[0].Length).Trim()
+                }
+                elseif (`$uninstallString -match '^([^"]+\.exe)') {
+                    `$cmd = `$matches[1]
+                    `$args = `$uninstallString.Substring(`$cmd.Length).Trim()
+                }
+                else {
+                    throw "Nao foi possivel interpretar a string de desinstalacao: `$uninstallString"
+                }
+                
+                `$silentArgs = ""
+                if (`$cmd -match 'msiexec' -and `$args -notmatch '(/qn|/quiet)') {
+                    `$args = `$args.Replace("/I", "/X").Trim()
+                    `$silentArgs = "/qn /norestart"
+                } elseif (`$cmd -notmatch 'msiexec' -and `$args -notmatch '(/S|/silent|/quiet)') {
+                    `$silentArgs = "/S"
+                }
+                
+                `$finalArgs = "`$args `$silentArgs".Trim()
+                Update-Status "... Executando: `"`$cmd`" `$finalArgs"
+                Start-Process -FilePath `$cmd -ArgumentList `$finalArgs -Wait -ErrorAction Stop
+            }
+"@) # Fim do scriptblock
+
+        # 3. Adicionar a tarefa a lista
+        $customTasksToRun.Add(@{ Name = "Desinstalar $appName"; Definition = $actionBlock }) | Out-Null
+    }
+
+    # 4. Chamar o Start-Execution, que cuidara do job em segundo plano,
+   Start-Execution -CustomTasks $customTasksToRun
+}
+function Refresh-AppLists {
+    Update-Status "Execucao finalizada. Atualizando listas de aplicativos..."
+    Run-Task "Atualizando lista de apps desatualizados (Choco)" { Scan-OutdatedChocoApps }
+    Run-Task "Atualizando lista de todos os apps (Registro)" { Scan-RegistryApps }
+    Run-Task "Atualizando status na arvore de softwares" { Populate-AppsTreeView }
+    Update-Status "Listas de aplicativos atualizadas."
+}
+
+function Check-WindowsFeaturesStatus {
+    # --- ETAPA 0: Preparar a UI ---
+    $analyzeButton = $null
+    foreach($control in $featuresMainPanelGroup.Controls) {
+        if ($control -is [System.Windows.Forms.Panel]) {
+            foreach($button in $control.Controls) {
+                if ($button.Text -eq "Analisar Recursos") { $analyzeButton = $button; break }
+            }
+        }
+        if ($analyzeButton) { break }
+    }
+    if ($analyzeButton) { $analyzeButton.Enabled = $false }
+
+    $windowsFeaturesListView.Items.Clear()
+    $loadingItem = New-Object System.Windows.Forms.ListViewItem("Analisando, por favor aguarde...")
+    $loadingItem.ForeColor = (Get-AZSemanticColor 'Info')
+    $windowsFeaturesListView.Items.Add($loadingItem)
+    Update-Status "Iniciando analise dos Recursos do Windows... (A UI pode congelar por um momento)"
+    
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    
+    try {
+        # --- ETAPA 1: Executar o comando e coletar apenas os dados necessarios ---
+        $allFeatures = Get-WindowsOptionalFeature -Online -ErrorAction Stop
+        
+        $results = foreach ($feature in $allFeatures) {
+            [pscustomobject]@{
+                FeatureName = $feature.FeatureName
+                State       = $feature.State.ToString()
+            }
+        }
+
+        # --- ETAPA 2: Popular a lista com a nova estrutura de 2 colunas ---
+        $windowsFeaturesListView.BeginUpdate()
+        $windowsFeaturesListView.Items.Clear()
+
+        if ($results) {
+            $script:cachedWindowsFeatures = $results
+            Update-Status "Analise concluida. Populando a lista com $($results.Count) recursos..."
+
+            foreach ($feature in $script:cachedWindowsFeatures) {
+                $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName) # Primeira coluna e o Nome Tecnico
+                $item.SubItems.Add($feature.State) | Out-Null                         # Segunda coluna e o Status
+                $item.Tag = $feature.FeatureName
+                
+                if ($feature.State -eq 'Enabled') {
+                    $item.ForeColor = (Get-AZSemanticColor 'Ok')
+                    $item.Checked = $false 
+                } else {
+                    $item.ForeColor = (Get-AZSemanticColor 'Bad')
+                }
+                $windowsFeaturesListView.Items.Add($item) | Out-Null
+            }
+            Update-Status "Lista de Recursos do Windows carregada com sucesso."
+        } else {
+            Update-Status "AVISO: Nenhum recurso opcional foi encontrado apos a analise."
+        }
+
+    } catch {
+        Update-Status "ERRO CRITICO ao analisar Recursos do Windows: $($_.Exception.Message)"
+        $windowsFeaturesListView.Items.Clear()
+        $errorItem = New-Object System.Windows.Forms.ListViewItem("Falha ao carregar recursos. Verifique o log.")
+        $errorItem.ForeColor = (Get-AZSemanticColor 'Bad')
+        $windowsFeaturesListView.Items.Add($errorItem)
+    } finally {
+        # --- ETAPA 3: Limpeza da UI ---
+        $windowsFeaturesListView.EndUpdate()
+        $windowsFeaturesListView.AutoResizeColumns(1)
+        if ($analyzeButton) { $analyzeButton.Enabled = $true }
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+}
+
+function Analyze-Bloatware {
+    $panel = $bloatwarePanel
+    $panel.AnalyzeButton.Enabled = $false
+    $panel.CleanButton.Enabled = $false
+    $panel.Control.Items.Clear()
+    
+    Run-Task "Verificar Apps Nativos (Local)" {
+       
+        $all = $script:config.BloatwareApps
+        $panel.Control.BeginUpdate()
+        $i = 1
+        foreach ($e in $all.GetEnumerator()) {
+            $tech = $e.Name
+            $friendly = $e.Value.FriendlyName
+            $wid = $e.Value.WingetId
+            
+            # Verificacao nativa rapida (sem internet/winget)
+            $app = Get-AppxPackage -AllUsers -Name $tech -EA SilentlyContinue | Select -First 1
+            
+            $item = New-Object System.Windows.Forms.ListViewItem($i.ToString())
+            $item.SubItems.Add($friendly) | Out-Null
+            
+            if ($app) {
+                # Se o app existe, marcamos como instalado e pronto para remover
+                $item.SubItems.Add("Instalado") | Out-Null
+                $item.ForeColor = (Get-AZSemanticColor 'Ok')
+                $item.Tag = @{ A = "Remove"; P = $app.PackageFullName }
+            } else {
+                $item.SubItems.Add("Nao Encontrado") | Out-Null
+                $item.ForeColor = (Get-AZSemanticColor 'Muted')
+                
+                # Se tiver ID do Winget, preparamos para instalar, mas o Winget so sera validado
+                # se o usuario clicar em "Aplicar Acoes".
+                if (-not [string]::IsNullOrWhiteSpace($wid)) {
+                    $item.Tag = @{ A = "Install"; W = $wid }
+                } else {
+                    $item.Tag = @{ A = "None" }
+                }
+            }
+            $panel.Control.Items.Add($item) | Out-Null
+            $i++
+        }
+        $panel.Control.EndUpdate()
+        $panel.Control.AutoResizeColumns(1)
+        $panel.CleanButton.Enabled = $true
+    }
+    
+    $panel.AnalyzeButton.Enabled = $true
+}
+
+function Apply-BloatwareActions {
+    $panel = $bloatwarePanel
+    $panel.CleanButton.Enabled = $false
+    $items = $panel.Control.CheckedItems
+    
+    if ($items.Count -eq 0) {
+        $panel.AnalyzeButton.Enabled = $true
+        return
+    }
+    
+    if (-not (Confirm-Action "Aplicar acoes em $($items.Count) apps?")) {
+        $panel.AnalyzeButton.Enabled = $true
+        $panel.CleanButton.Enabled = $true
+        return
+    }
+    
+    Run-Task "Aplicar Acoes nos Apps Nativos" {
+	# --- INICIO DA VALIDACAO DE DEPENDENCIA ---
+        # Garante que o winget esta disponivel antes de tentar usa-lo
+        $wingetAvailable = $false
+        try {
+            $wingetAvailable = Ensure-WingetIsInstalled
+        } catch {
+             # Se a instalacao falhar, apenas registra o erro mas nao para o Run-Task
+             # Isso permite que a funcao 'Remove' (que nao usa winget) ainda funcione.
+            Update-Status "ERRO: Falha ao instalar o Winget. Acoes de 'Install' ou 'Upgrade' podem falhar. Erro: $($_.Exception.Message)"
+        }
+		
+        foreach ($item in $items) {
+            $info = $item.Tag
+            $name = $item.SubItems[1].Text
+            $action = $info.A
+            try {
+                switch ($action) {
+                    "Remove" {
+                        Remove-AppxPackage -Package $info.P -AllUsers -EA Stop
+                    }
+                    "Install" {
+                        $args = "install --id $($info.W) -e --silent --force --disable-interactivity --accept-package-agreements --accept-source-agreements"
+                        Start-Process winget.exe -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
+                    }
+                    "Upgrade" {
+                        $args = "upgrade --id $($info.W) -e --silent --force --disable-interactivity --accept-package-agreements --accept-source-agreements --include-unknown"
+                        Start-Process winget.exe -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
+                    }
+                }
+            } catch {}
+            Start-Sleep -Seconds 2
+        }
+    }
+    
+    Analyze-Bloatware
+    $panel.AnalyzeButton.Enabled = $true
+}
+
+function Analyze-RegistryIssues {
+    $analyzeRegButton.Enabled = $false
+    $backupRegButton.Enabled   = $false
+    $cleanRegButton.Enabled    = $false
+    $regCleanerListView.Items.Clear()
+
+    Run-Task "Analisando Problemas no Registro" {
+        $res = [System.Collections.Generic.List[object]]::new()
+        $regCleanerListView.BeginUpdate()
+
+        try {
+            # --- 1. Desinstaladores Orfaos ---
+            $uninst = @(
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+                "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+            )
+            foreach ($p in $uninst) {
+                Get-ChildItem -Path $p -ErrorAction SilentlyContinue | ForEach-Object {
+                    $loc = $_.GetValue("InstallLocation")
+                    if ($loc -and -not (Test-Path -LiteralPath $loc -ErrorAction SilentlyContinue)) {
+                        $res.Add(@{
+                            Type        = "Desinstalador Orfao"
+                            Path        = $_.PSPath
+                            DisplayPath = $_.Name
+                            Location    = "Pasta: $loc"
+                            Tag         = $_.PSPath
+                        })
+                    }
+                }
+            }
+
+            # --- 2. Inicializacao Invalida ---
+            $run = @(
+                "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+            )
+            foreach ($p in $run) {
+                $key = Get-Item -Path $p -ErrorAction SilentlyContinue
+                if ($key) {
+                    foreach ($val in $key.GetValueNames()) {
+                        $cmd = $key.GetValue($val)
+                        if ($cmd -is [string]) {
+                            $cmdStr   = $cmd.Trim()
+                            $exePath  = $null
+                            if ($cmdStr.StartsWith('"')) {
+                                $endQuote = $cmdStr.IndexOf('"',1)
+                                $exePath  = if ($endQuote -gt 0) { $cmdStr.Substring(1,$endQuote-1) } else { $cmdStr.Trim('"') }
+                            } elseif ($cmdStr -match '\.exe') {
+                                $exeIndex = $cmdStr.ToLower().IndexOf('.exe')
+                                $exePath  = $cmdStr.Substring(0,$exeIndex+4)
+                            } else {
+                                $firstSpace = $cmdStr.IndexOf(' ')
+                                $exePath = if ($firstSpace -gt 0) { $cmdStr.Substring(0,$firstSpace) } else { $cmdStr }
+                            }
+                            
+                            $pathIsValid = $true
+                            if (-not [string]::IsNullOrWhiteSpace($exePath)) {
+                                if ($exePath -like "*\*") {
+                                    $pathIsValid = Test-Path -LiteralPath $exePath -ErrorAction SilentlyContinue
+                                }
+                            }
+
+                            if (-not $pathIsValid) {
+                                $res.Add(@{
+                                    Type        = "Inicializacao Invalida"
+                                    Path        = $key.PSPath
+                                    DisplayPath = $key.Name
+                                    Location    = "Valor: $val"
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $val }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+
+            # --- 3. Referencias de Instaladores (Installer\Folders) ---
+            $installerFoldersPaths = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Folders")
+            foreach ($regPath in $installerFoldersPaths) {
+                if (Test-Path $regPath) {
+                    $key = Get-Item $regPath
+                    foreach ($folderPath in $key.GetValueNames()) {
+                        if (-not [string]::IsNullOrWhiteSpace($folderPath) -and $folderPath.Contains("\")) {
+                            if (-not (Test-Path -LiteralPath $folderPath -ErrorAction SilentlyContinue)) {
+                                $res.Add(@{
+                                    Type        = "Pasta de Instalador Invalida"
+                                    Path        = $key.PSPath
+                                    DisplayPath = "Installer Reference"
+                                    Location    = $folderPath
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $folderPath }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+
+            # --- 4. DLLs Compartilhadas Inexistentes (SharedDLLs) ---
+            $sharedDllsPaths = @(
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs",
+                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\SharedDLLs"
+            )
+            foreach ($regPath in $sharedDllsPaths) {
+                if (Test-Path $regPath) {
+                    $key = Get-Item $regPath
+                    foreach ($dllPath in $key.GetValueNames()) {
+                        if (-not [string]::IsNullOrWhiteSpace($dllPath) -and $dllPath.Contains("\")) {
+                            if (-not (Test-Path -LiteralPath $dllPath -ErrorAction SilentlyContinue)) {
+                                $res.Add(@{
+                                    Type        = "DLL Compartilhada Faltando"
+                                    Path        = $key.PSPath
+                                    DisplayPath = "SharedDLL"
+                                    Location    = $dllPath
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $dllPath }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+
+            # --- 5. Arquivos de Ajuda Invalidos ---
+            $helpPaths = @("HKLM:\SOFTWARE\Microsoft\Windows\Help")
+            foreach ($regPath in $helpPaths) {
+                if (Test-Path $regPath) {
+                    $key = Get-Item $regPath
+                    foreach ($helpFile in $key.GetValueNames()) {
+                        $pathToFile = $key.GetValue($helpFile)
+                        if ($pathToFile -is [string] -and $pathToFile.Contains("\")) {
+                            if (-not (Test-Path -LiteralPath $pathToFile -ErrorAction SilentlyContinue)) {
+                                $res.Add(@{
+                                    Type        = "Arquivo de Ajuda Invalido"
+                                    Path        = $key.PSPath
+                                    DisplayPath = "Help File"
+                                    Location    = $pathToFile
+                                    Tag         = @{ Path = $key.PSPath; ValueName = $helpFile }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+
+            # --- 6. Cache MUI Obsoleto ---
+            $mui = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"
+            if (Test-Path $mui) {
+                $key = Get-Item -Path $mui
+                foreach ($val in $key.GetValueNames()) {
+                    if ($val -like "*:\*") {
+                        $exe = $val.Split(',')[0]
+                        if ($exe.Contains(".exe")) {
+                            $exeIndex = $exe.ToLower().IndexOf(".exe")
+                            $exe = $exe.Substring(0,$exeIndex+4)
+                        }
+                        
+                        $exeClean = $exe.Trim('"')
+                        if ($exeClean -match "^[a-zA-Z]:\\" -and -not (Test-Path -LiteralPath $exeClean -ErrorAction SilentlyContinue)) {
+                            $res.Add(@{
+                                Type        = "Cache MUI Obsoleto"
+                                Path        = $key.PSPath
+                                DisplayPath = $key.Name
+                                Location    = "Executavel: $exe"
+                                Tag         = @{ Path = $key.PSPath; ValueName = $val }
+                            })
+                        }
+                    }
+                }
+            }
+
+            # --- 7. Caminhos de Aplicativos Invalidos (App Paths) ---
+            $appPathsKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+            if (Test-Path $appPathsKey) {
+                Get-ChildItem -Path $appPathsKey -ErrorAction SilentlyContinue | ForEach-Object {
+                    $defaultVal = $_.GetValue($null)
+                    if ($defaultVal -and ($defaultVal -match "\.exe") -and -not (Test-Path -LiteralPath ($defaultVal -replace '"','') -ErrorAction SilentlyContinue)) {
+                        $res.Add(@{
+                            Type        = "App Path Invalido"
+                            Path        = $_.PSPath
+                            DisplayPath = $_.PSChildName
+                            Location    = $defaultVal
+                            Tag         = $_.PSPath
+                        })
+                    }
+                }
+            }
+
+            # --- 8. Regras de Firewall Obsoletas ---
+            $firewallKey = "HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
+            if (Test-Path $firewallKey) {
+                $fwRules = Get-Item -Path $firewallKey
+                foreach ($ruleName in $fwRules.GetValueNames()) {
+                    $ruleValue = $fwRules.GetValue($ruleName)
+                    if ($ruleValue -match "App=([^|]+)") {
+                        $appPath = $matches[1]
+                        $expandedPath = $ExecutionContext.InvokeCommand.ExpandString($appPath)
+                        if ($expandedPath -notlike "*\Windows\System32\*" -and $expandedPath -like "*\*" -and -not (Test-Path -LiteralPath $expandedPath -ErrorAction SilentlyContinue)) {
+                            $res.Add(@{
+                                Type        = "Regra Firewall Obsoleta"
+                                Path        = $fwRules.PSPath
+                                DisplayPath = "Firewall Rule"
+                                Location    = $appPath
+                                Tag         = @{ Path = $fwRules.PSPath; ValueName = $ruleName }
+                            })
+                        }
+                    }
+                }
+            }
+
+            # --- 9. Extensoes de Arquivo Nao Usadas (User FileExts) ---
+            $fileExtsKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
+            if (Test-Path $fileExtsKey) {
+                Get-ChildItem -Path $fileExtsKey -ErrorAction SilentlyContinue | ForEach-Object {
+                    $ext = $_.PSChildName
+                    $hasUserChoice = Test-Path "$($_.PSPath)\UserChoice"
+                    $hasOpenWith   = Test-Path "$($_.PSPath)\OpenWithList"
+                    if (-not $hasUserChoice) {
+                        $mruList = $null
+                        if ($hasOpenWith) {
+                            $mruList = (Get-ItemProperty -Path "$($_.PSPath)\OpenWithList" -Name "MRUList" -ErrorAction SilentlyContinue).MRUList
+                        }
+                        if (-not $mruList) {
+                            $res.Add(@{
+                                Type        = "Extensao nao usada"
+                                Path        = $_.PSPath
+                                DisplayPath = $ext
+                                Location    = "HKCU\...\FileExts"
+                                Tag         = $_.PSPath
+                            })
+                        }
+                    }
+                }
+            }
+
+# --- 10. Erros ActiveX/COM (CLSID) - FINAL (COM CONTADOR DE PROTEGIDOS) ---
+            $root = [Microsoft.Win32.Registry]::ClassesRoot
+            $clsidKey = $root.OpenSubKey("CLSID")
+            if ($clsidKey) {
+                $subKeyNames = $clsidKey.GetSubKeyNames()
+                
+                # Identificador de seguranca para Administradores
+                $adminSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+                $protectedCount = 0
+
+                foreach ($name in $subKeyNames) {
+                    $subKey = $null
+                    try {
+                        # Abre apenas para LEITURA
+                        $subKey = $clsidKey.OpenSubKey($name) 
+                        
+                        if ($subKey) {
+                            $shouldSkip = $false
+
+                            # --- FILTRO DE SEGURANCA ---
+                            try {
+                                $acl = $subKey.GetAccessControl()
+                                $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                                
+                                # 1. Checagem de Dono (Owner)
+                                if ($ownerSid -match "^S-1-5-80-" -or 
+                                    $ownerSid -match "^S-1-5-18$" -or 
+                                    $ownerSid -match "^S-1-5-19$" -or 
+                                    $ownerSid -match "^S-1-5-20$") {
+                                    $shouldSkip = $true
+                                }
+
+                                # 2. Checagem de Permissoes Explicitas
+                                if (-not $shouldSkip) {
+                                    $hasDeleteRight = $false
+                                    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+                                    foreach ($rule in $rules) {
+                                        if ($rule.IdentityReference.Value -eq $adminSid.Value -or 
+                                            $rule.IdentityReference.Value -eq [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+                                            if (($rule.FileSystemRights -band [System.Security.AccessControl.RegistryRights]::Delete) -eq [System.Security.AccessControl.RegistryRights]::Delete -or 
+                                                ($rule.FileSystemRights -band [System.Security.AccessControl.RegistryRights]::FullControl) -eq [System.Security.AccessControl.RegistryRights]::FullControl) {
+                                                if ($rule.AccessControlType -eq "Allow") { $hasDeleteRight = $true }
+                                            }
+                                        }
+                                    }
+                                    if (-not $hasDeleteRight) { $shouldSkip = $true }
+                                }
+                            } catch {
+                                $shouldSkip = $true
+                            }
+
+                            if ($shouldSkip) { 
+                                $protectedCount++
+                                $subKey.Close()
+                                continue 
+                            }
+                            # ---------------------------
+
+                            # Logica Original: Verifica existencia do arquivo
+                            foreach ($serverType in @("InProcServer32","LocalServer32")) {
+                                $serverKey = $null
+                                try {
+                                    $serverKey = $subKey.OpenSubKey($serverType)
+                                    if ($serverKey) {
+                                        $path = $serverKey.GetValue("")
+                                        if (-not [string]::IsNullOrWhiteSpace($path)) {
+                                            $cleanPath = $path.Replace('"','').Split('/')[0].Trim()
+                                            if ($cleanPath.Length -gt 3 -and $cleanPath[1] -eq ':' -and -not [System.IO.File]::Exists($cleanPath)) {
+                                                $res.Add(@{
+                                                    Type        = "Erros ActiveX/COM"
+                                                    Path        = "HKCR\CLSID\$name"
+                                                    DisplayPath = "CLSID Invalido"
+                                                    Location    = $path
+                                                    Tag         = "HKCR:\CLSID\$name"
+                                                })
+                                            }
+                                        }
+                                        $serverKey.Close()
+                                    }
+                                } catch {
+                                    if ($serverKey) { $serverKey.Close() }
+                                }
+                            }
+                            $subKey.Close()
+                        }
+                    } catch {
+                        if ($subKey) { $subKey.Close() }
+                    }
+                }
+                $clsidKey.Close()
+                
+                # Feedback visual no log para o usuario saber que o filtro esta ativo
+                if ($protectedCount -gt 0) {
+                    Update-Status " ... Info: $protectedCount chaves de sistema protegidas foram ignoradas por seguranca."
+                }
+            }
+
+            # --- POPULA A LISTA NA UI ---
+            $i = 1
+            foreach ($issue in $res) {
+                $item = New-Object System.Windows.Forms.ListViewItem($i.ToString())
+                $item.SubItems.Add($issue.Type)          | Out-Null
+                $item.SubItems.Add($issue.DisplayPath)   | Out-Null
+                $item.SubItems.Add($issue.Location)      | Out-Null
+                $item.Tag = $issue.Tag
+                $item.Checked = $true
+                $regCleanerListView.Items.Add($item) | Out-Null
+                $i++
+            }
+        } finally {
+            $regCleanerListView.EndUpdate()
+            $regCleanerListView.AutoResizeColumns(1)
+        }
+
+        if ($regCleanerListView.Items.Count -gt 0) {
+            $backupRegButton.Enabled = $true
+            $cleanRegButton.Enabled  = $true
+        } else {
+             # Desabilita se a lista estiver vazia
+            $backupRegButton.Enabled = $false
+            $cleanRegButton.Enabled  = $false
+        }
+
+        $analyzeRegButton.Enabled = $true
+        $regCleanerSummaryLabel.Text = "Total de itens selecionados: $($regCleanerListView.CheckedItems.Count)"
+    }
+}
+
+function Backup-SelectedRegistryIssues {
+    $items = $regCleanerListView.CheckedItems
+    if ($items.Count -eq 0) {
+        return
+    }
+    
+    $dlg = New-Object System.Windows.Forms.SaveFileDialog
+    $dlg.Filter = "Arquivo de Registro (*.reg)|*.reg"
+    $dlg.FileName = "AZTools_RegBackup_$(Get-Date -f 'yyyy-MM-dd_HHmmss').reg"
+    
+    if ($dlg.ShowDialog() -ne "OK") {
+        return
+    }
+    
+    $file = $dlg.FileName
+    Run-Task "Backup de Chaves do Registro" {
+        $keys = $items | ForEach-Object {
+            if ($_.Tag -is [string]) {
+                $_.Tag
+            } elseif ($_.Tag -is [hashtable]) {
+                $_.Tag.Path
+            }
+        } | Select -Unique
+        
+        "Windows Registry Editor Version 5.00`r`n" | Out-File -FilePath $file -Encoding Unicode
+        
+        foreach ($key in $keys) {
+            $keyPath = $key.Replace("HKEY_CURRENT_USER", "HKCU").Replace("HKEY_LOCAL_MACHINE", "HKLM").Replace("Microsoft.PowerShell.Core\Registry::", "")
+            $tmp = "$env:TEMP\reg_temp.reg"
+            Start-Process reg -ArgumentList "export `"$keyPath`" `"$tmp`" /y" -Wait -NoNewWindow
+            Get-Content $tmp | Select-Object -Skip 2 | Add-Content -Path $file -Encoding Unicode
+            Remove-Item $tmp -Force -EA SilentlyContinue
+        }
+    }
+}
+
+function Set-RegistryKeyFullControl {
+    param ([string]$RegPath)
+    try {
+        # 1. Ativa privilegios
+        [TokenPrivileges]::EnablePrivilege("SeTakeOwnershipPrivilege") | Out-Null
+        [TokenPrivileges]::EnablePrivilege("SeRestorePrivilege") | Out-Null
+        
+        # 2. Logica de resolucao de caminho fisico (HKCR -> HKLM)
+        # Remove prefixos estranhos do PSProvider
+        $cleanPath = $RegPath -replace "Microsoft.PowerShell.Core\\Registry::", ""
+        
+        # Se for HKCR (Classes Root), 99% das vezes a permissao bloqueada esta no HKLM
+        if ($cleanPath -match "^HKCR:|^HKEY_CLASSES_ROOT") {
+            $subPath = $cleanPath -replace "^HKCR:\\|^HKCR:|^HKEY_CLASSES_ROOT\\", ""
+            $hklmPath = "HKEY_LOCAL_MACHINE\SOFTWARE\Classes\$subPath"
+            
+            # Se existir no HKLM, mudamos o alvo para la, pois e la que o ACL vive
+            if (Test-Path "Registry::$hklmPath") {
+                $cleanPath = $hklmPath
+            }
+        }
+        
+        # Normaliza para padrao .NET
+        $cleanPath = $cleanPath -replace "HKLM:", "HKEY_LOCAL_MACHINE"
+        $cleanPath = $cleanPath -replace "HKCU:", "HKEY_CURRENT_USER"
+        $cleanPath = $cleanPath -replace "HKCR:", "HKEY_CLASSES_ROOT"
+        
+        $psPath = "Registry::$cleanPath"
+
+        # 3. Executa a troca de dono no caminho FISICO real
+        $adminSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+        $adminAccount = $adminSid.Translate([System.Security.Principal.NTAccount])
+        
+        $acl = Get-Acl -Path $psPath -ErrorAction Stop
+        $acl.SetOwner($adminSid)
+        $rule = New-Object System.Security.AccessControl.RegistryAccessRule($adminAccount, "FullControl", "ContainerInherit, ObjectInherit", "None", "Allow")
+        $acl.SetAccessRule($rule)
+        
+        Set-Acl -Path $psPath -AclObject $acl -ErrorAction Stop
+        
+        # Retorna o caminho fisico corrigido para que o comando de deletar use o mesmo
+        return $cleanPath
+    } catch {
+        Update-Status "Falha de permissao em $RegPath : $($_.Exception.Message)"
+        return $null
+    }
+}
+
+function Clean-SelectedRegistryIssues {
+    $items = $regCleanerListView.CheckedItems
+    if ($items.Count -eq 0) { return }
+
+    if (-not (Confirm-Action "Executar Limpeza profunda?`n`nIsso usara privilegios de Posse (Ownership) para apagar os itens protegidos.")) { return }
+
+    $cleanRegButton.Enabled = $false
+
+    Run-Task "Limpeza profunda do Registro" {
+        [TokenPrivileges]::EnablePrivilege("SeTakeOwnershipPrivilege") | Out-Null
+        [TokenPrivileges]::EnablePrivilege("SeRestorePrivilege") | Out-Null
+
+        $cleaned = 0
+        $failed = 0
+
+        # Ordena pelo tamanho do texto para tentar apagar subchaves antes das chaves pai (embora reg delete /f resolva isso)
+        foreach ($item in ($items | Sort-Object { $_.SubItems[2].Text.Length } -Descending)) {
+            $tagData = $item.Tag
+            $pathDisplay = if ($tagData -is [hashtable]) { $tagData.ValueName } else { $tagData }
+            
+            # --- CORREcÃO 1: Normalizacão dos Caminhos ---
+            # $rawPath: Caminho original (pode conter Microsoft.PowerShell.Core\Registry::...)
+            $rawPath = if ($tagData -is [hashtable]) { $tagData.Path } else { $tagData }
+            
+            # $cleanRegPath: Remove o prefixo do provedor do PowerShell para uso com ferramentas externas
+            $cleanRegPath = $rawPath -replace "Microsoft.PowerShell.Core\\Registry::", ""
+
+            # $regExePath: Formato OBRIGATÓRIO para o comando 'reg delete' (HKEY_...)
+            # O cmd/reg.exe não entende HKCU: ou HKLM: com dois pontos
+            $regExePath = $cleanRegPath -replace "^HKLM:\\", "HKEY_LOCAL_MACHINE\" `
+                                        -replace "^HKCU:\\", "HKEY_CURRENT_USER\" `
+                                        -replace "^HKCR:\\", "HKEY_CLASSES_ROOT\" `
+                                        -replace "^HKLM:", "HKEY_LOCAL_MACHINE" `
+                                        -replace "^HKCU:", "HKEY_CURRENT_USER" `
+                                        -replace "^HKCR:", "HKEY_CLASSES_ROOT"
+
+            Update-Status "Analisando: $pathDisplay"
+            [System.Windows.Forms.Application]::DoEvents()
+
+            # --- CORREcÃO CRÍTICA: REMOcÃO DA VALIDAcÃO 'TEST-PATH' ---
+            # A validacão prévia foi removida pois falha com chaves HKCR/CLSID virtuais,
+            # impedindo a limpeza de itens que realmente existem.
+            # Agora tentamos limpar direto.
+
+            # ============================================================
+            # VALIDACAO 2: Para CLSID, testa permissao antes de tentar
+            # (BLOCO ORIGINAL MANTIDO CONFORME SOLICITADO)
+            # ============================================================
+            if ($rawPath -like "*CLSID*") {
+                $canDelete = $false
+                try {
+                    $regKeyPath = $rawPath -replace "^HKCR:\\", "" `
+                                           -replace "^HKLM:\\SOFTWARE\\Classes\\", "" `
+                                           -replace "^HKCU:\\SOFTWARE\\Classes\\", "" `
+                                           -replace "^Microsoft.PowerShell.Core\\Registry::HKEY_CLASSES_ROOT\\", ""
+
+                    $testKey = $null
+                    try {
+                        $testKey = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey(
+                            $regKeyPath,
+                            [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+                            [System.Security.AccessControl.RegistryRights]::ReadPermissions
+                        )
+
+                        if ($testKey) {
+                            try {
+                                $acl = $testKey.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+                                $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+                                $adminsSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+
+                                foreach ($rule in $acl.Access) {
+                                    if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {
+                                        $identity = $rule.IdentityReference
+                                        if ($identity -eq $currentUser -or $identity -eq $adminsSid) {
+                                            $rights = $rule.RegistryRights
+                                            if (($rights -band [System.Security.AccessControl.RegistryRights]::Delete) -or
+                                                ($rights -band [System.Security.AccessControl.RegistryRights]::FullControl)) {
+                                                $canDelete = $true
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch { $canDelete = $false }
+                            $testKey.Close()
+                        }
+                    } catch { $canDelete = $false }
+                } catch { $canDelete = $false }
+
+                if (-not $canDelete) {
+                    Update-Status "   -> FALHA: Chave protegida pelo sistema (sem permissao Delete)"
+                    $failed++
+                    continue
+                }
+            }
+
+            # ============================================================
+            # Tenta liberar a chave e obtem o caminho fisico corrigido
+            # ============================================================
+            # Passamos o path original, a funcão Set-RegistryKeyFullControl lida com a traducão
+            $physicalPath = Set-RegistryKeyFullControl -RegPath $rawPath
+
+            # Se a funcão retornar nulo (falha) ou vazio, usamos nossa versão normalizada $regExePath
+            if ([string]::IsNullOrWhiteSpace($physicalPath)) {
+                $physicalPath = $regExePath
+            } else {
+                # Garante que o retorno da funcão de permissão também esteja limpo para o REG.EXE
+                $physicalPath = $physicalPath -replace "Microsoft.PowerShell.Core\\Registry::", ""
+            }
+
+            # ============================================================
+            # EXECUcÃO DA LIMPEZA (Com Fallback)
+            # ============================================================
+            try {
+                $cmdSuccess = $false
+                
+                # TENTATIVA 1: Usando CMD / REG.EXE (Método Original)
+                # Adicionada flag /f (force) explicitamente caso não estivesse
+                if ($tagData -is [hashtable]) {
+                    # Caso de VALORES
+                    $valName = $tagData.ValueName
+                    $res = cmd.exe /c "reg delete `"$physicalPath`" /v `"$valName`" /f 2>&1"
+                    if ($LASTEXITCODE -eq 0) { $cmdSuccess = $true }
+                } else {
+                    # Caso de CHAVES
+                    $res = cmd.exe /c "reg delete `"$physicalPath`" /f 2>&1"
+                    if ($LASTEXITCODE -eq 0) { $cmdSuccess = $true }
+                }
+
+                if ($cmdSuccess) {
+                    Update-Status "   -> SUCESSO: Removido."
+                    $cleaned++
+                } else {
+                    # TENTATIVA 2: Fallback para PowerShell Nativo (Caso o caminho do REG.EXE esteja errado ou CMD falhe)
+                    # Isso resolve casos onde caracteres especiais confundem o cmd.exe
+                    try {
+                        if ($tagData -is [hashtable]) {
+                            Remove-ItemProperty -Path $rawPath -Name $tagData.ValueName -Force -ErrorAction Stop
+                        } else {
+                            Remove-Item -Path $rawPath -Recurse -Force -ErrorAction Stop
+                        }
+                        Update-Status "   -> SUCESSO (Via PowerShell): Removido."
+                        $cleaned++
+                    } catch {
+                        # Se ambos falharem, reporta o erro original do CMD para debug
+                        $errInfo = if ($res) { $res.Trim() } else { $_.Exception.Message }
+                        Update-Status "   -> FALHA: $errInfo"
+                        $failed++
+                    }
+                }
+
+            } catch {
+                Update-Status "   -> ERRO CRITICO: $($_.Exception.Message)"
+                $failed++
+            }
+        }
+
+        Update-Status "===================================================="
+        Update-Status "Limpeza concluida!"
+        Update-Status "Removidos com sucesso: $cleaned"
+        if ($failed -gt 0) {
+            Update-Status "Falhas (protegidos ou inacessiveis): $failed"
+        }
+        Update-Status "===================================================="
+
+        Analyze-RegistryIssues 
+    }
+
+    $cleanRegButton.Enabled = $true
+}
+
+
+function Populate-AppsTreeView {
+    $appsTreeView.BeginUpdate()
+    try {
+        $appsTreeView.Nodes.Clear()
+
+        # Lista de nomes instalados (registro/Store) para consulta rapida
+        $installedList = @()
+        if ($script:cachedInstalledApps) { $installedList = @($script:cachedInstalledApps.Keys) }
+
+        # Funcao auxiliar para criar e colorir os nos.
+        # Desempenho: regex criada UMA vez por app e laco com 'break' (antes: pipeline Where-Object por app).
+        # Lookarounds no lugar de \b: nomes como "Notepad++" passam a casar corretamente.
+        function New-AppNode($appName, $categoryNode, $chocoPackage, [bool]$isCustom = $false, [bool]$isShared = $false) {
+            $node = New-Object System.Windows.Forms.TreeNode("$appName")
+            $node.ImageIndex = 0; $node.SelectedImageIndex = 0   # botao executar
+            $node.Tag = $appName   # nome original: usado para localizar a tarefa mesmo apos o texto ser anotado
+            $pkgKey = if ($chocoPackage) { "$chocoPackage".ToLower() } else { $null }
+
+            $match = $false
+            $rx = New-Object System.Text.RegularExpressions.Regex(("(?<!\w)" + [regex]::Escape($appName) + "(?!\w)"), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            foreach ($n in $installedList) { if ($rx.IsMatch($n)) { $match = $true; break } }
+            $chocoVersion = if ($pkgKey -and $script:chocoInstalledMap -and $script:chocoInstalledMap.ContainsKey($pkgKey)) { $script:chocoInstalledMap[$pkgKey] } else { $null }
+            if ($match -or $chocoVersion) {
+                $node.Text += $(if ($chocoVersion) { " (Instalado v$chocoVersion)" } else { " (Instalado)" })
+                $node.ForeColor = (Get-AZSemanticColor 'Ok')
+                $node.Checked = $false # Desmarca por padrao se ja estiver instalado
+            }
+            # Nova versao disponivel segundo 'choco outdated'
+            if ($pkgKey -and $script:chocoOutdatedMap -and $script:chocoOutdatedMap.ContainsKey($pkgKey)) {
+                $node.Text += " -> NOVA VERSAO v$($script:chocoOutdatedMap[$pkgKey])"
+                $node.ForeColor = (Get-AZSemanticColor 'Warn')
+            }
+            if ($isShared) { $node.Text += " [compartilhado]" } elseif ($isCustom) { $node.Text += " [personalizado]" }
+            $categoryNode.Nodes.Add($node) | Out-Null
+        }
+
+        # Cria as categorias da arvore
+        $recomm = New-Object System.Windows.Forms.TreeNode("Aplicativos Recomendados")
+        $optional = New-Object System.Windows.Forms.TreeNode("Aplicativos Opcionais")
+        $remoteAccess = New-Object System.Windows.Forms.TreeNode("Acessos Remotos")
+        $shortcuts = New-Object System.Windows.Forms.TreeNode("Atalhos da Web")
+
+        # Popula as categorias a partir da configuracao central (inclui os itens personalizados)
+        foreach ($a in @($script:config.RecommendedApps)) { New-AppNode -appName $a.Name -categoryNode $recomm -chocoPackage $a.ChocoPackage -isCustom ([bool]$a.Custom) -isShared ([bool]$a.Shared) }
+        foreach ($a in @($script:config.OptionalApps))    { New-AppNode -appName $a.Name -categoryNode $optional -chocoPackage $a.ChocoPackage -isCustom ([bool]$a.Custom) -isShared ([bool]$a.Shared) }
+        foreach ($a in @($script:config.RemoteAccessApps)) { New-AppNode -appName $a.Name -categoryNode $remoteAccess -chocoPackage $a.ChocoPackage -isCustom ([bool]$a.Custom) -isShared ([bool]$a.Shared) }
+        foreach ($s in @($script:config.WebShortcuts)) {
+            $sn = New-Object System.Windows.Forms.TreeNode($(if ($s.Shared) { "Criar Atalho: $($s.Name) [compartilhado]" } elseif ($s.Custom) { "Criar Atalho: $($s.Name) [personalizado]" } else { "Criar Atalho: $($s.Name)" }))
+            $sn.Tag = "Criar Atalho: $($s.Name)"
+            $sn.ImageIndex = 0; $sn.SelectedImageIndex = 0
+            $shortcuts.Nodes.Add($sn) | Out-Null
+        }
+
+        foreach ($c in @($recomm, $optional, $remoteAccess, $shortcuts)) { $c.ImageIndex = 1; $c.SelectedImageIndex = 1 }
+        $appsTreeView.Nodes.AddRange(@($recomm, $optional, $remoteAccess, $shortcuts))
+        $appsTreeView.ExpandAll()
+        if ($appsTreeView.Nodes.Count -gt 0) { $appsTreeView.Nodes[0].EnsureVisible() }
+    } finally {
+        $appsTreeView.EndUpdate()
+    }
+}
+

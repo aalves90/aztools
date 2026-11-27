@@ -1,0 +1,582 @@
+﻿# #############################################################################
+# ####### INICIO DE TODAS AS DEFINICOES DE FUNCOES #######
+# #############################################################################
+
+# --- Funcoes Auxiliares de UI ---
+function Add-ListViewColumns {
+    param(
+        [System.Windows.Forms.ListView]$ListView,
+        [string[]]$Columns
+    )
+    $ListView.Columns.Clear()
+    foreach ($col in $Columns) {
+        $ListView.Columns.Add($col, -2) | Out-Null
+    }
+}
+
+function Create-TitledControlPanel {
+    param(
+        [System.Windows.Forms.Control]$ParentControl,
+        [string]$Title,
+        [System.Windows.Forms.Control]$Control,
+        [string]$ExtraButtonText = "",
+        [scriptblock]$ExtraButtonAction = $null
+    )
+    $group = New-Object System.Windows.Forms.GroupBox; $group.Text = $Title; $group.Dock = "Fill"
+    
+    $Control.Dock = "Fill"
+    $Control.BorderStyle = [System.Windows.Forms.BorderStyle]::None
+    
+    $buttonPanel = New-Object System.Windows.Forms.Panel; $buttonPanel.Height = 30; $buttonPanel.Dock = "Bottom"
+      
+    # Botao Marcar Todos
+    $selectAllBtn = New-Object System.Windows.Forms.Button
+    $selectAllBtn.Text = "Marcar Todos"
+    $selectAllBtn.Dock = "Left"
+    $selectAllBtn.AutoSize = $true
+    $selectAllBtn.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+    $selectAllBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0) # Espaco interno para beleza
+
+    # Botao Desmarcar Todos
+    $deselectAllBtn = New-Object System.Windows.Forms.Button
+    $deselectAllBtn.Text = "Desmarcar Todos"
+    $deselectAllBtn.Dock = "Left"
+    $deselectAllBtn.AutoSize = $true
+    $deselectAllBtn.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+    $deselectAllBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0) # Espaco interno para beleza
+    
+    # ------------------------------------
+    
+    $selectAllBtn.Add_Click({ 
+        $targetControl = $this.Parent.Parent.Controls | Where-Object { $_ -isnot [System.Windows.Forms.Panel] }
+        if ($targetControl) { Set-CheckedStateOnControl -Control $targetControl -State $true }
+    })
+    $deselectAllBtn.Add_Click({ 
+        $targetControl = $this.Parent.Parent.Controls | Where-Object { $_ -isnot [System.Windows.Forms.Panel] }
+        if ($targetControl) { Set-CheckedStateOnControl -Control $targetControl -State $false }
+    })
+    
+    # A ordem aqui importa para o Dock=Left. O primeiro adicionado fica na extrema esquerda.
+    $buttonPanel.Controls.AddRange(@($deselectAllBtn, $selectAllBtn))
+
+    if (-not [string]::IsNullOrWhiteSpace($ExtraButtonText) -and $ExtraButtonAction) {
+        $extraBtn = New-Object System.Windows.Forms.Button
+        $extraBtn.Text = $ExtraButtonText
+        $extraBtn.Dock = "Right"
+        # Aplicamos a mesma logica para o botao extra, caso ele exista
+        $extraBtn.AutoSize = $true
+        $extraBtn.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+        $extraBtn.Padding = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
+        
+        $extraBtn.Add_Click($ExtraButtonAction)
+        $buttonPanel.Controls.Add($extraBtn)
+    }
+
+    $group.Controls.AddRange(@($Control, $buttonPanel))
+    $ParentControl.Controls.Add($group)
+    
+    return $Control
+}
+
+function Create-ListViewManagementPanel {
+    param(
+        [string]$Title,
+        [string]$AnalyzeButtonText,
+        [string]$CleanButtonText
+    )
+    $group = New-Object System.Windows.Forms.GroupBox; $group.Text = $Title; $group.Dock = "Fill"
+    $listView = New-Object System.Windows.Forms.ListView; $listView.Dock = "Fill"; $listView.View = "Details"; $listView.CheckBoxes = $true
+    
+    $buttonPanel = New-Object System.Windows.Forms.Panel; $buttonPanel.Height = 30; $buttonPanel.Dock = "Bottom"
+    
+    # --- CORREcaO: AutoSize ---
+    $analyzeButton = New-Object System.Windows.Forms.Button; $analyzeButton.Text = $AnalyzeButtonText; $analyzeButton.Dock = "Left"
+    $analyzeButton.AutoSize = $true; $analyzeButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $analyzeButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
+    
+    $cleanButton = New-Object System.Windows.Forms.Button; $cleanButton.Text = $CleanButtonText; $cleanButton.Dock = "Right"; $cleanButton.Enabled = $false
+    $cleanButton.AutoSize = $true; $cleanButton.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink; $cleanButton.Padding = New-Object System.Windows.Forms.Padding(10,0,10,0)
+    # --------------------------
+    
+    $buttonPanel.Controls.AddRange(@($analyzeButton, $cleanButton))
+    $group.Controls.AddRange(@($listView, $buttonPanel))
+    
+    return @{
+        Group = $group
+        Control = $listView
+        AnalyzeButton = $analyzeButton
+        CleanButton = $cleanButton
+    }
+}
+
+function Create-TreeViewAnalysisPanel {
+    param(
+        [string]$Title,
+        [string]$AnalyzeButtonText
+    )
+    $group = New-Object System.Windows.Forms.GroupBox; $group.Text = $Title; $group.Dock = "Fill"
+    $treeView = New-Object System.Windows.Forms.TreeView; $treeView.Dock = "Fill"; $treeView.CheckBoxes = $true
+    
+    $summaryLabel = New-Object System.Windows.Forms.Label; $summaryLabel.Dock = "Bottom"; $summaryLabel.Text = "Total a ser limpo: 0 B"; $summaryLabel.TextAlign = "MiddleRight"
+    
+    # --- LAYOUT DE BOTOES (TableLayoutPanel) ---
+    $buttonPanel = New-Object System.Windows.Forms.TableLayoutPanel
+    $buttonPanel.Height = 35; $buttonPanel.Dock = "Bottom"
+    # Agora sao 6 colunas para caber o novo botao
+    $buttonPanel.ColumnCount = 6
+    $buttonPanel.RowCount = 1
+    
+    # Configuracao das Colunas:
+    # 1. Analisar | 2. Filtro | 3. Vazio | 4. Segura (Select) | 5. Total (Select) | 6. Limpar Agora (Acao)
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, 150)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $buttonPanel.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+
+    # 1. Botao Analisar
+    $analyzeButton = New-Object System.Windows.Forms.Button; $analyzeButton.Text = $AnalyzeButtonText; $analyzeButton.Dock = "Fill"
+    $analyzeButton.AutoSize = $true; $analyzeButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
+    
+    # 2. Filtro de Ordenacao
+    $cbFiltro = New-Object System.Windows.Forms.ComboBox
+    $cbFiltro.Items.AddRange(@("Tamanho (Maior > Menor)", "Nome (A-Z)"))
+    $cbFiltro.SelectedIndex = 0 
+    $cbFiltro.DropDownStyle = "DropDownList"
+    $cbFiltro.Dock = "Fill"
+    $cbFiltro.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
+
+    # 4. Botao Limpeza Segura (Apenas Seleciona)
+    $simpleCleanButton = New-Object System.Windows.Forms.Button; $simpleCleanButton.Text = "Limpeza Segura"; $simpleCleanButton.Dock = "Fill"; $simpleCleanButton.Enabled = $false
+    $simpleCleanButton.AutoSize = $true; $simpleCleanButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
+    $toolTip = New-Object System.Windows.Forms.ToolTip
+    $toolTip.SetToolTip($simpleCleanButton, "Seleciona apenas itens seguros (cache, temp). Nao apaga nada ainda.")
+
+    # 5. Botao Limpeza Total (Apenas Seleciona)
+    $deepCleanButton = New-Object System.Windows.Forms.Button; $deepCleanButton.Text = "Limpeza Total"; $deepCleanButton.Dock = "Fill"; $deepCleanButton.Enabled = $false
+    $deepCleanButton.AutoSize = $true; $deepCleanButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
+    $deepCleanButton.BackColor = [System.Drawing.Color]::Salmon
+    $deepCleanButton.ForeColor = [System.Drawing.Color]::White
+    $toolTip.SetToolTip($deepCleanButton, "Seleciona TODOS os itens da lista. Nao apaga nada ainda.")
+
+    # 6. NOVO BOTAO: LIMPAR AGORA (Executa)
+    $cleanNowButton = New-Object System.Windows.Forms.Button; 
+	$cleanNowButton.Name = "CleanNowButton" 
+	$cleanNowButton.Text = "Limpar Agora"; 
+	$cleanNowButton.Dock = "Fill"; 
+	$cleanNowButton.Enabled = $false
+    $cleanNowButton.AutoSize = $true; $cleanNowButton.Padding = New-Object System.Windows.Forms.Padding(5,0,5,0)
+    # Cor Hex #234f1e (Verde Floresta)
+    $cleanNowButton.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#234f1e") 
+    $cleanNowButton.ForeColor = [System.Drawing.Color]::White
+    $cleanNowButton.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+    $toolTip.SetToolTip($cleanNowButton, "Executa a limpeza dos itens selecionados acima.")
+
+    # Adiciona os controles nas celulas da tabela
+    $buttonPanel.Controls.Add($analyzeButton, 0, 0)
+    $buttonPanel.Controls.Add($cbFiltro, 1, 0)
+    # Coluna 2 e vazia (Espaco flexivel)
+    $buttonPanel.Controls.Add($simpleCleanButton, 3, 0)
+    $buttonPanel.Controls.Add($deepCleanButton, 4, 0)
+    $buttonPanel.Controls.Add($cleanNowButton, 5, 0) # Adiciona o novo botao na ponta
+    
+    $group.Controls.AddRange(@($treeView, $summaryLabel, $buttonPanel))
+    
+    return @{
+        Group = $group
+        Control = $treeView
+        AnalyzeButton = $analyzeButton
+        DeepCleanButton = $deepCleanButton
+        SimpleCleanButton = $simpleCleanButton
+        CleanNowButton = $cleanNowButton  # Retorna o novo botao
+        SummaryLabel = $summaryLabel
+        SortBox = $cbFiltro
+    }
+}
+function Enable-FormDragging {
+    param(
+        [System.Windows.Forms.Control]$Control,
+        [System.Windows.Forms.Form]$Form
+    )
+    $script:isMouseDown = $false
+    $script:mouseOffset = $null
+
+    $Control.add_MouseDown({
+        param($sender, $e)
+        if ($e.Button -eq 'Left') {
+            $script:isMouseDown = $true
+            $script:mouseOffset = $e.Location
+        }
+    })
+    $Control.add_MouseMove({
+        param($sender, $e)
+        if ($script:isMouseDown) {
+            $newLocation = New-Object System.Drawing.Point -ArgumentList @(
+                ($Form.Location.X + $e.X - $script:mouseOffset.X),
+                ($Form.Location.Y + $e.Y - $script:mouseOffset.Y)
+            )
+            $Form.Location = $newLocation
+        }
+    })
+    $Control.add_MouseUp({
+        $script:isMouseDown = $false
+    })
+}
+
+# --- Barra de progresso principal (percentual geral da execucao) ---
+$script:progBase = 0.0; $script:progSpan = 100.0; $script:progIdx = 0; $script:progBgTotal = 1; $script:progSub = 0; $script:progName = ""
+$script:progText = ""; $script:progTaskSw = $null
+function Get-AZProgCaption([string]$Text) {
+    $el = if ($script:progTaskSw) { $script:progTaskSw.Elapsed } else { [TimeSpan]::Zero }
+    $t = if ($el.TotalHours -ge 1) { $el.ToString('hh\:mm\:ss') } else { $el.ToString('mm\:ss') }
+    return "$Text   |   $t"
+}
+$script:progAnimTimer = New-Object System.Windows.Forms.Timer
+$script:progAnimTimer.Interval = 120
+$script:progAnimTimer.Add_Tick({
+    # Batimento: anima a faixa e atualiza o tempo da tarefa (prova visual de que nao travou)
+    if (-not $script:progressBar -or -not $script:progressBar.Busy) { $script:progAnimTimer.Stop(); return }
+    $script:progressBar.Caption = Get-AZProgCaption $script:progText
+    $script:progressBar.Animate()
+})
+
+function Set-AZProgress {
+    param([double]$Percent, [string]$Text = "", [bool]$Failed = $false, [bool]$Busy = $false, [double]$SliceEnd = 0)
+    if (-not $script:progressBar) { return }
+    try {
+        $script:progText = $Text
+        $script:progressBar.Failed = $Failed
+        $script:progressBar.Busy = $Busy
+        $script:progressBar.SliceEnd = [int][math]::Round([math]::Max(0, [math]::Min(100, $SliceEnd)))
+        $script:progressBar.Caption = if ($Busy) { Get-AZProgCaption $Text } else { $Text }
+        $script:progressBar.Value = [int][math]::Round([math]::Max(0, [math]::Min(100, $Percent)))
+        $script:progressBar.Invalidate()
+        if ($Busy) { if (-not $script:progAnimTimer.Enabled) { $script:progAnimTimer.Start() } } else { $script:progAnimTimer.Stop() }
+    } catch { }
+}
+function Update-AZJobProgress {
+    # Percentual geral = base (tarefas interativas ja feitas) + parte das tarefas de fundo concluidas + andamento da tarefa atual
+    $tot = [math]::Max(1, [int]$script:progBgTotal)
+    $f = ([math]::Max(0, $script:progIdx - 1) + ($script:progSub / 100.0)) / $tot
+    $sub = if ($script:progSub -gt 0) { " ($($script:progSub)% da tarefa)" } else { "" }
+    Set-AZProgress ($script:progBase + $script:progSpan * $f) "Tarefa $($script:progIdx) de ${tot}: $($script:progName)$sub" $false $true ($script:progBase + $script:progSpan * ($script:progIdx / $tot))
+}
+
+# Tarefas executadas na thread da interface (scans, tarefas interativas): bloqueia so os botoes principais
+# (restaurando o estado anterior de cada um) e deixa o Update-Status "bombear" mensagens, para a janela repintar.
+$script:isUiThread = $true
+$script:uiBusyDepth = 0; $script:pumpUi = $false; $script:uiBusyPrev = @()
+function Enter-AZUiBusy {
+    $script:uiBusyDepth++
+    if ($script:uiBusyDepth -eq 1) {
+        $script:pumpUi = $true
+        $script:uiBusyPrev = @(@($tabControl, $runAllButton, $runCurrentTabButton) | Where-Object { $_ } | ForEach-Object { ,@($_, $_.Enabled) })
+        foreach ($c in $script:uiBusyPrev) { try { $c[0].Enabled = $false } catch { } }
+    }
+}
+function Exit-AZUiBusy {
+    $script:uiBusyDepth = [math]::Max(0, $script:uiBusyDepth - 1)
+    if ($script:uiBusyDepth -eq 0) {
+        $script:pumpUi = $false
+        foreach ($c in $script:uiBusyPrev) { try { $c[0].Enabled = $c[1] } catch { } }
+        $script:uiBusyPrev = @()
+    }
+}
+
+function New-AZCheckedList {
+    # Lista de tarefas com botao "Executar" na frente de cada item (cai para a lista comum se o tipo nao existir)
+    if ('AZRunListBox' -as [type]) { return (New-Object AZRunListBox) }
+    return (New-Object System.Windows.Forms.CheckedListBox)
+}
+
+function Apply-DarkTheme {
+    param(
+        [System.Windows.Forms.Control]$Control
+    )
+    $Control.BackColor = $script:themeColors.FormBackground
+    $Control.ForeColor = $script:themeColors.Foreground
+
+if ($Control -is [System.Windows.Forms.Button]) {
+        $Control.FlatStyle = 'Flat'
+        $Control.ForeColor = $script:themeColors.ForegroundButton
+        $Control.FlatAppearance.BorderColor = $script:themeColors.ControlBorder
+        $Control.FlatAppearance.BorderSize = 1
+
+        # CORRECAO: Se for o botao verde, mantem a cor dele. Se nao, usa o roxo padrao.
+        if ($Control.Name -eq "CleanNowButton") {
+            $Control.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#234f1e")
+            $Control.ForeColor = [System.Drawing.Color]::White
+        } else {
+            $Control.BackColor = $script:themeColors.Accent
+        }
+        # Hover/pressionado: sem isso o Windows usa um cinza-claro fixo que destoa do tema (e some o texto em temas escuros)
+        if ($Control.Parent -and $Control.Parent.Name -eq "TitleBarPanel") {
+            $Control.BackColor = $script:themeColors.FormBackground
+            $Control.ForeColor = $script:themeColors.Foreground
+            $Control.FlatAppearance.BorderSize = 0
+            if ($Control.Text -eq "X") {
+                $Control.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(232, 17, 35)
+                $Control.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(180, 10, 25)
+            } else {
+                $Control.FlatAppearance.MouseOverBackColor = $script:themeColors.ControlBackground
+                $Control.FlatAppearance.MouseDownBackColor = $script:themeColors.ControlBorder
+            }
+        } else {
+            $base = $Control.BackColor
+            $isLightBase = ((0.299 * $base.R + 0.587 * $base.G + 0.114 * $base.B) -gt 140)
+            $Control.FlatAppearance.MouseOverBackColor = $(if ($isLightBase) { [System.Windows.Forms.ControlPaint]::Dark($base, 0.05) } else { [System.Windows.Forms.ControlPaint]::Light($base, 0.25) })
+            $Control.FlatAppearance.MouseDownBackColor = $(if ($isLightBase) { [System.Windows.Forms.ControlPaint]::Dark($base, 0.15) } else { [System.Windows.Forms.ControlPaint]::Dark($base, 0.1) })
+        }
+        # Botao desabilitado: o texto cinza do Windows some sobre a cor de destaque (principalmente em temas claros).
+        # Usa um fundo neutro enquanto desabilitado e restaura a cor ao habilitar.
+        if (-not $Control.Enabled) { $Control.BackColor = $script:themeColors.ControlBackground }
+        if (-not $script:azBtnHooked) { $script:azBtnHooked = New-Object System.Collections.Generic.HashSet[int] }
+        $hid = [System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Control)
+        if ($script:azBtnHooked.Add($hid)) {
+            $Control.Add_EnabledChanged({
+                if ($this.Name -eq "CleanNowButton") { $on = [System.Drawing.ColorTranslator]::FromHtml("#234f1e") } else { $on = $script:themeColors.Accent }
+                $this.BackColor = if ($this.Enabled) { $on } else { $script:themeColors.ControlBackground }
+            })
+        }
+    }
+    elseif ($Control -is [System.Windows.Forms.TextBox]) {
+        $Control.BackColor = $script:themeColors.ControlBackground
+        $Control.ForeColor = $script:themeColors.Foreground
+        $Control.BorderStyle = 'FixedSingle'
+    }
+    elseif ($Control -is [System.Windows.Forms.ListView]) {
+        $Control.BackColor = $script:themeColors.ControlBackground
+        $Control.ForeColor = $script:themeColors.Foreground
+    }
+    elseif ($Control -is [System.Windows.Forms.TreeView] -or $Control -is [System.Windows.Forms.CheckedListBox]) {
+        $Control.BackColor = $script:themeColors.ControlBackground
+        $Control.ForeColor = $script:themeColors.Foreground
+        $Control.BorderStyle = 'FixedSingle'
+    }
+    elseif ($Control -is [System.Windows.Forms.GroupBox]) {
+        $Control.ForeColor = $script:themeColors.Foreground
+    }
+    elseif ($Control -is [System.Windows.Forms.TabControl]) {
+        foreach ($tabPage in $Control.TabPages) {
+            Apply-DarkTheme -Control $tabPage
+        }
+    }
+
+    if ($Control.GetType().Name -eq "AZProgressBar") {
+        $Control.TrackColor = $script:themeColors.ControlBackground
+        $Control.FillColor = $script:themeColors.Accent
+        $Control.FillText = $script:themeColors.ForegroundButton
+        $Control.BorderColor = $script:themeColors.ControlBorder
+        $Control.Invalidate()
+    }
+    if ($Control.GetType().Name -eq "AZRunListBox") {
+        $Control.BtnBack = $script:themeColors.Accent
+        $Control.BtnFore = $script:themeColors.ForegroundButton
+        $Control.Invalidate()
+    }
+
+    if ($Control.Controls.Count -gt 0) {
+        foreach ($childControl in $Control.Controls) {
+            Apply-DarkTheme -Control $childControl
+        }
+    }
+}
+
+function Set-FormTitleBarColor {
+    param(
+        [System.Windows.Forms.Form]$Form,
+        [System.Drawing.Color]$TitleBarBackgroundColor,
+        [System.Drawing.Color]$TitleBarTextColor
+    )
+    try {
+        $darkModeValue = 1
+        [DwmApi]::DwmSetWindowAttribute($Form.Handle, 20, [ref]$darkModeValue, 4) | Out-Null
+        $bgColorRef = ($TitleBarBackgroundColor.B -shl 16) + ($TitleBarBackgroundColor.G -shl 8) + $TitleBarBackgroundColor.R
+        [DwmApi]::DwmSetWindowAttribute($Form.Handle, 35, [ref]$bgColorRef, 4) | Out-Null
+        $fgColorRef = ($TitleBarTextColor.B -shl 16) + ($TitleBarTextColor.G -shl 8) + $TitleBarTextColor.R
+        [DwmApi]::DwmSetWindowAttribute($Form.Handle, 36, [ref]$fgColorRef, 4) | Out-Null
+    } catch {
+        Update-Status "AVISO: Nao foi possivel definir a cor da barra de titulo."
+    }
+}
+
+function Update-Status($message) {
+    if ([string]::IsNullOrWhiteSpace($message)) { return }
+    $logLine = "[$(Get-Date -Format 'HH:mm:ss')] $message"
+    
+    # --- ADIcaO: Espelha no Console para Debug ---
+    Write-Host $logLine -ForegroundColor Cyan
+    # ---------------------------------------------
+
+    try {
+        if ($form -and $form.IsHandleCreated -and -not $form.IsDisposed) {
+            $append = [Action]{
+                # TextLength e O(1); Lines.Count percorre o texto inteiro a cada mensagem
+                if ($statusBox.TextLength -gt 60000) {
+                    $statusBox.Select(0, $statusBox.GetFirstCharIndexFromLine($statusBox.GetLineFromCharIndex(30000) + 1))
+                    $statusBox.SelectedText = ""
+                }
+                $statusBox.AppendText("$logLine`r`n")
+                $statusBox.ScrollToCaret()
+            }
+            # ($append e um delegate [Action]: invoca com .Invoke(); "& $append" nao funciona com delegate e o erro era engolido pelo catch)
+            if ($form.InvokeRequired) { [void]$form.Invoke($append) } else { $append.Invoke() }
+        }
+    } catch { }   # janela fechando: nao deve derrubar a tarefa
+    if ($script:logWriter) { try { $script:logWriter.WriteLine($logLine) } catch { } }
+    if ($script:pumpUi) { try { [System.Windows.Forms.Application]::DoEvents() } catch { } }   # repinta a janela/barra durante tarefas longas
+}
+
+# --- Execucao assincrona (runspace separado): trabalho pesado fora da thread da interface ---
+# $Work deve ser AUTOSSUFICIENTE (roda em outro runspace: nao enxerga funcoes/variaveis do script).
+# $OnDone/$OnError rodam na thread da interface (timer), entao podem mexer nos controles.
+$script:asyncJobs  = New-Object System.Collections.ArrayList
+$script:asyncTimer = New-Object System.Windows.Forms.Timer
+$script:asyncTimer.Interval = 150
+$script:asyncTimer.Add_Tick({
+    foreach ($j in @($script:asyncJobs)) {
+        if (-not $j.Handle.IsCompleted) { continue }
+        [void]$script:asyncJobs.Remove($j)
+        try {
+            $res = $j.Ps.EndInvoke($j.Handle)
+            if ($j.OnDone) { & $j.OnDone $res }
+        } catch {
+            $msg = $_.Exception.Message
+            if ($j.OnError) { try { & $j.OnError $msg } catch { } } else { Update-Status "ERRO em tarefa de fundo: $msg" }
+        } finally {
+            try { $j.Ps.Dispose() } catch { }
+        }
+    }
+    if ($script:asyncJobs.Count -eq 0) { $script:asyncTimer.Stop() }
+})
+
+function Start-AZAsync {
+    param([scriptblock]$Work, [object[]]$ArgumentList = @(), [scriptblock]$OnDone, [scriptblock]$OnError)
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($Work.ToString())
+    foreach ($a in $ArgumentList) { [void]$ps.AddArgument($a) }
+    $job = @{ Ps = $ps; Handle = $ps.BeginInvoke(); OnDone = $OnDone; OnError = $OnError }
+    [void]$script:asyncJobs.Add($job)
+    if (-not $script:asyncTimer.Enabled) { $script:asyncTimer.Start() }
+}
+
+function Show-LoadingOverlay {
+    param([string]$Message = "Processando...")
+    
+    # Evita criar duplicados
+    if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) { return }
+
+    $script:loadingOverlay = New-Object System.Windows.Forms.Form
+    $script:loadingOverlay.FormBorderStyle = 'None'
+    $script:loadingOverlay.Size = New-Object System.Drawing.Size(450, 100)
+    $script:loadingOverlay.BackColor = $script:themeColors.Accent
+    $script:loadingOverlay.StartPosition = 'CenterParent'
+    $script:loadingOverlay.Padding = New-Object System.Windows.Forms.Padding(2)
+
+    $container = New-Object System.Windows.Forms.Panel
+    $container.Dock = 'Fill'
+    $container.BackColor = $script:themeColors.FormBackground
+    
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Name = "LoadingLabel"
+    $lbl.Text = $Message
+    $lbl.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $lbl.ForeColor = $script:themeColors.Foreground
+    $lbl.Dock = 'Top'
+    $lbl.Height = 45
+    $lbl.TextAlign = 'BottomCenter'
+    
+    $pb = New-Object System.Windows.Forms.ProgressBar
+    $pb.Style = 'Marquee'
+    $pb.MarqueeAnimationSpeed = 30
+    $pb.Width = 350
+    $pb.Height = 12
+    $pb.Location = New-Object System.Drawing.Point(50, 65)
+    $pb.ForeColor = $script:themeColors.Accent
+
+    $container.Controls.AddRange(@($lbl, $pb))
+    $script:loadingOverlay.Controls.Add($container)
+    
+    # Exibe o overlay vinculado ao formulario principal
+    $script:loadingOverlay.Show($form)
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+function Hide-LoadingOverlay {
+    if ($script:loadingOverlay) {
+        $script:loadingOverlay.Close()
+        $script:loadingOverlay.Dispose()
+        $script:loadingOverlay = $null
+    }
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+function Run-Task($description, $action) {
+    $uiBusy = [bool]$script:isUiThread     # false dentro dos jobs (nao ha janela)
+    if ($uiBusy) { Enter-AZUiBusy }
+    try {
+        Update-Status ">> Iniciando: $description..."
+        try {
+            # CORRECAO: Garante que a acao e executavel, limpando espacos que
+            # podem ter sido adicionados durante a passagem para o processo de fundo.
+            if ($action -is [string]) {
+                $action = [scriptblock]::Create($action.Trim())
+            }
+            # Em tarefas de fundo, Update-Status emite "LOG:..." na saida. Antes tudo isso era capturado em $result e
+            # PERDIDO (so apareciam "Iniciando" e "OK"). Agora as linhas LOG: seguem para o log e o resto vira o resultado.
+            $result = $null
+            & $action | ForEach-Object { if ($_ -is [string] -and $_.StartsWith('LOG:')) { $_ } else { $result = $_ } }
+            if ($result -is [string] -and $result -eq "CANCELADO") {
+                $script:taskResults[$description] = "CANCELADO"
+                Update-Status "AVISO: A tarefa '$description' foi cancelada pelo usuario."
+            }
+            elseif ($result -is [string]) {
+                $script:taskResults[$description] = $result.ToUpper()
+                Update-Status "$($result.ToUpper()): $description."
+            } else {
+                $script:taskResults[$description] = "SUCESSO"
+                Update-Status "OK: $description."
+            }
+        } catch {
+            $script:taskResults[$description] = "FALHA"
+            $errorMessage = "ERRO em '$description': $($_.Exception.Message.Trim())"
+            Update-Status $errorMessage
+            
+            # Este bloco garante o log maximo de detalhes para QUALQUER erro
+            $errorDetails = "--- ERRO DETALHADO ---`n" + ($_ | Out-String) + "--- FIM DO ERRO ---`n"
+            Update-Status $errorDetails
+            throw
+        }
+    } finally { if ($uiBusy) { Exit-AZUiBusy } }
+}
+
+function Confirm-Action($message, $title = "Confirmacao") {
+    $result = [System.Windows.Forms.MessageBox]::Show($message, $title, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+    return $result -eq [System.Windows.Forms.DialogResult]::Yes
+}
+
+function Stop-Process-AndWait {
+    param([string]$processName, [int]$timeoutSeconds = 10)
+    $allProcesses = Get-Process -Name $processName -ErrorAction SilentlyContinue
+    if (-not $allProcesses) { return }
+    Update-Status "... Tentando finalizar o(s) processo(s) '$processName'..."
+    $allProcesses | Stop-Process -ErrorAction SilentlyContinue
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($stopwatch.Elapsed.TotalSeconds -lt $timeoutSeconds) {
+        if (-not (Get-Process -Name $processName -ErrorAction SilentlyContinue)) {
+            $stopwatch.Stop()
+            Update-Status "... Processo(s) '$processName' finalizado(s)."
+            return
+        }
+        Start-Sleep -Seconds 1
+    }
+    Update-Status "AVISO: '$processName' nao finalizou a tempo. Forcando o encerramento..."
+    Get-Process -Name $processName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    if (Get-Process -Name $processName -ErrorAction SilentlyContinue) {
+        Update-Status "ERRO CRITICO: Nao foi possivel finalizar '$processName' mesmo forcando."
+    } else {
+        Update-Status "... Processo(s) '$processName' forcado(s) a fechar com sucesso."
+    }
+}
+

@@ -422,6 +422,66 @@ public class AZWebClient : WebClient {
     }
 }
 
+public class AZProgressBar : Control {
+    public Color FillColor = Color.FromArgb(109, 0, 239);
+    public Color TrackColor = Color.FromArgb(62, 62, 66);
+    public Color FillText = Color.White;
+    public Color BorderColor = Color.FromArgb(85, 85, 85);
+    public string Caption = "";
+    public bool Failed = false;
+    public bool Busy = false;          // ha uma tarefa em andamento (anima a faixa)
+    public int SliceEnd = 0;           // % ate onde a tarefa atual vai preencher a barra
+    int phase = 0;
+    int val = 0;
+    public int Value { get { return val; } set { int v = Math.Max(0, Math.Min(100, value)); if (v != val) { val = v; Invalidate(); } } }
+    public AZProgressBar() {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Height = 24;
+    }
+    public void Animate() { phase = (phase + 3) % 100; Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Rectangle all = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (SolidBrush t = new SolidBrush(TrackColor)) g.FillRectangle(t, all);
+        int fw = (int)Math.Round((Width - 2) * (val / 100.0));
+        Rectangle fill = new Rectangle(1, 1, fw, Height - 2);
+        Color fc = Failed ? Color.FromArgb(198, 40, 57) : FillColor;
+        if (fw > 0) using (SolidBrush f = new SolidBrush(fc)) g.FillRectangle(f, fill);
+        if (Busy && !Failed) {
+            int sliceEndPx = 1 + (int)Math.Round((Width - 2) * (Math.Max(val, SliceEnd) / 100.0));
+            Rectangle zone = new Rectangle(1, 1, Math.Max(0, sliceEndPx - 1), Height - 2);
+            if (zone.Width > 0) {
+                // parte que a tarefa em andamento ainda vai preencher: tinta suave
+                if (sliceEndPx > 1 + fw) using (SolidBrush s = new SolidBrush(Color.FromArgb(55, fc))) g.FillRectangle(s, new Rectangle(1 + fw, 1, sliceEndPx - 1 - fw, Height - 2));
+                // faixa de brilho deslizando (mostra que o programa esta trabalhando)
+                int bandW = 80; int travel = zone.Width + bandW;
+                int bx = zone.X - bandW + (int)(travel * (phase / 100.0));
+                Region oldClip = g.Clip;
+                g.SetClip(zone);
+                using (LinearGradientBrush lg = new LinearGradientBrush(new Rectangle(bx, zone.Y, bandW, zone.Height), Color.Transparent, Color.Transparent, LinearGradientMode.Horizontal)) {
+                    ColorBlend cb = new ColorBlend();
+                    cb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(95, 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
+                    cb.Positions = new float[] { 0f, 0.5f, 1f };
+                    lg.InterpolationColors = cb;
+                    g.FillRectangle(lg, new Rectangle(bx, zone.Y, bandW, zone.Height));
+                }
+                g.Clip = oldClip;
+            }
+        }
+        using (Pen p = new Pen(BorderColor)) g.DrawRectangle(p, all);
+        string text = val + "%" + (string.IsNullOrEmpty(Caption) ? "" : "   -   " + Caption);
+        Rectangle tr = new Rectangle(8, 0, Math.Max(10, Width - 16), Height);
+        TextFormatFlags fl = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        // texto desenhado duas vezes: parte sobre a barra cheia usa FillText; parte sobre o fundo usa ForeColor
+        Region old = g.Clip;
+        g.SetClip(fill);
+        TextRenderer.DrawText(g, text, Font, tr, FillText, fl);
+        g.SetClip(new Rectangle(1 + fw, 1, Math.Max(0, Width - 2 - fw), Height - 2));
+        TextRenderer.DrawText(g, text, Font, tr, ForeColor, fl);
+        g.Clip = old;
+    }
+}
+
 public class AZRunListBox : CheckedListBox {
     public Color BtnBack = Color.FromArgb(109, 0, 239);
     public Color BtnFore = Color.White;
@@ -568,6 +628,14 @@ function Get-AZDefaultSettings {
         AutoAnalyze = $false
         RepoPath = ""
         AlwaysOnTop = $true
+        # Compartilhamento via git (editaveis em Configuracoes > Repositorio Git)
+        SharedBaseUrl = ""                                     # vazio = usa o endereco de atualizacao padrao
+        GitRemoteUrl = "git@github.com:aalves90/aztools.git"
+        GitBranch = "main"
+        GitSshKeyPath = ""                                     # so o CAMINHO do arquivo da chave; nunca o conteudo
+        GitAuthorName = ""
+        GitAuthorEmail = ""
+        ActionTemplates = @()                                  # templates de acao do usuario (aba Home)
         CustomApps = @()
     }
 }
@@ -603,6 +671,18 @@ function Load-AZSettings {
         if ($h.Name -and $h.Kind -in @('choco', 'url', 'web')) { $normalized.Add($h) }
     }
     $s.CustomApps = $normalized.ToArray()
+    # Normaliza ActionTemplates (JSON -> lista de hashtables validadas)
+    $tpls = New-Object System.Collections.Generic.List[object]
+    foreach ($t in @($s.ActionTemplates)) {
+        if ($null -eq $t) { continue }
+        $h = @{}; foreach ($p in $t.PSObject.Properties) { $h[$p.Name] = $p.Value }
+        $nm = ("$($h.Name)" -replace '[\x00-\x1F]', '').Trim()
+        $tk = @(@($h.Tasks) | Where-Object { "$_" -match '^[a-z]+\|.{1,200}$' } | ForEach-Object { "$_" } | Select-Object -First 80)
+        if ($nm.Length -ge 2 -and $nm.Length -le 40 -and $tk.Count -gt 0) {
+            $tpls.Add(@{ Name = $nm; Description = (("$($h.Description)" -replace '[\x00-\x1F]', '').Trim()); Tasks = $tk })
+        }
+    }
+    $s.ActionTemplates = $tpls.ToArray()
     if (-not $script:layoutModels.Contains("$($s.Layout)")) { $s.Layout = "Classico" }
     # Valida cores (hex #RRGGBB); valor invalido volta ao padrao
     $def = Get-AZDefaultSettings
@@ -777,8 +857,8 @@ function Set-AZTabIcons {
         $useMdl2 = $fonts -contains 'Segoe MDL2 Assets'
         $fontName = if ($useMdl2) { 'Segoe MDL2 Assets' } else { 'Segoe UI Symbol' }
         # Ordem = ordem das abas. (MDL2 / alternativa Unicode caso a fonte nao exista)
-        $mdl2 = @(0xE713, 0xE74D, 0xE771, 0xE71D, 0xE945, 0xEA18, 0xE734, 0xE8FD)
-        $uni  = @(0x2699, 0x2702, 0x270E, 0x25A3, 0x26A1, 0x26E8, 0x2605, 0x2630)
+        $mdl2 = @(0xE80F, 0xE713, 0xE74D, 0xE771, 0xE71D, 0xE945, 0xEA18, 0xE734, 0xE8FD)
+        $uni  = @(0x2302, 0x2699, 0x2702, 0x270E, 0x25A3, 0x26A1, 0x26E8, 0x2605, 0x2630)
         $codes = if ($useMdl2) { $mdl2 } else { $uni }
         $script:tabGlyphs = @($codes | ForEach-Object { [string][char]$_ })
         $script:tabGlyphFontName = $fontName
@@ -1226,6 +1306,66 @@ function Enable-FormDragging {
     })
 }
 
+# --- Barra de progresso principal (percentual geral da execucao) ---
+$script:progBase = 0.0; $script:progSpan = 100.0; $script:progIdx = 0; $script:progBgTotal = 1; $script:progSub = 0; $script:progName = ""
+$script:progText = ""; $script:progTaskSw = $null
+function Get-AZProgCaption([string]$Text) {
+    $el = if ($script:progTaskSw) { $script:progTaskSw.Elapsed } else { [TimeSpan]::Zero }
+    $t = if ($el.TotalHours -ge 1) { $el.ToString('hh\:mm\:ss') } else { $el.ToString('mm\:ss') }
+    return "$Text   |   $t"
+}
+$script:progAnimTimer = New-Object System.Windows.Forms.Timer
+$script:progAnimTimer.Interval = 120
+$script:progAnimTimer.Add_Tick({
+    # Batimento: anima a faixa e atualiza o tempo da tarefa (prova visual de que nao travou)
+    if (-not $script:progressBar -or -not $script:progressBar.Busy) { $script:progAnimTimer.Stop(); return }
+    $script:progressBar.Caption = Get-AZProgCaption $script:progText
+    $script:progressBar.Animate()
+})
+
+function Set-AZProgress {
+    param([double]$Percent, [string]$Text = "", [bool]$Failed = $false, [bool]$Busy = $false, [double]$SliceEnd = 0)
+    if (-not $script:progressBar) { return }
+    try {
+        $script:progText = $Text
+        $script:progressBar.Failed = $Failed
+        $script:progressBar.Busy = $Busy
+        $script:progressBar.SliceEnd = [int][math]::Round([math]::Max(0, [math]::Min(100, $SliceEnd)))
+        $script:progressBar.Caption = if ($Busy) { Get-AZProgCaption $Text } else { $Text }
+        $script:progressBar.Value = [int][math]::Round([math]::Max(0, [math]::Min(100, $Percent)))
+        $script:progressBar.Invalidate()
+        if ($Busy) { if (-not $script:progAnimTimer.Enabled) { $script:progAnimTimer.Start() } } else { $script:progAnimTimer.Stop() }
+    } catch { }
+}
+function Update-AZJobProgress {
+    # Percentual geral = base (tarefas interativas ja feitas) + parte das tarefas de fundo concluidas + andamento da tarefa atual
+    $tot = [math]::Max(1, [int]$script:progBgTotal)
+    $f = ([math]::Max(0, $script:progIdx - 1) + ($script:progSub / 100.0)) / $tot
+    $sub = if ($script:progSub -gt 0) { " ($($script:progSub)% da tarefa)" } else { "" }
+    Set-AZProgress ($script:progBase + $script:progSpan * $f) "Tarefa $($script:progIdx) de ${tot}: $($script:progName)$sub" $false $true ($script:progBase + $script:progSpan * ($script:progIdx / $tot))
+}
+
+# Tarefas executadas na thread da interface (scans, tarefas interativas): bloqueia so os botoes principais
+# (restaurando o estado anterior de cada um) e deixa o Update-Status "bombear" mensagens, para a janela repintar.
+$script:isUiThread = $true
+$script:uiBusyDepth = 0; $script:pumpUi = $false; $script:uiBusyPrev = @()
+function Enter-AZUiBusy {
+    $script:uiBusyDepth++
+    if ($script:uiBusyDepth -eq 1) {
+        $script:pumpUi = $true
+        $script:uiBusyPrev = @(@($tabControl, $runAllButton, $runCurrentTabButton) | Where-Object { $_ } | ForEach-Object { ,@($_, $_.Enabled) })
+        foreach ($c in $script:uiBusyPrev) { try { $c[0].Enabled = $false } catch { } }
+    }
+}
+function Exit-AZUiBusy {
+    $script:uiBusyDepth = [math]::Max(0, $script:uiBusyDepth - 1)
+    if ($script:uiBusyDepth -eq 0) {
+        $script:pumpUi = $false
+        foreach ($c in $script:uiBusyPrev) { try { $c[0].Enabled = $c[1] } catch { } }
+        $script:uiBusyPrev = @()
+    }
+}
+
 function New-AZCheckedList {
     # Lista de tarefas com botao "Executar" na frente de cada item (cai para a lista comum se o tipo nao existir)
     if ('AZRunListBox' -as [type]) { return (New-Object AZRunListBox) }
@@ -1305,6 +1445,13 @@ if ($Control -is [System.Windows.Forms.Button]) {
         }
     }
 
+    if ($Control.GetType().Name -eq "AZProgressBar") {
+        $Control.TrackColor = $script:themeColors.ControlBackground
+        $Control.FillColor = $script:themeColors.Accent
+        $Control.FillText = $script:themeColors.ForegroundButton
+        $Control.BorderColor = $script:themeColors.ControlBorder
+        $Control.Invalidate()
+    }
     if ($Control.GetType().Name -eq "AZRunListBox") {
         $Control.BtnBack = $script:themeColors.Accent
         $Control.BtnFore = $script:themeColors.ForegroundButton
@@ -1360,6 +1507,7 @@ function Update-Status($message) {
         }
     } catch { }   # janela fechando: nao deve derrubar a tarefa
     if ($script:logWriter) { try { $script:logWriter.WriteLine($logLine) } catch { } }
+    if ($script:pumpUi) { try { [System.Windows.Forms.Application]::DoEvents() } catch { } }   # repinta a janela/barra durante tarefas longas
 }
 
 # --- Execucao assincrona (runspace separado): trabalho pesado fora da thread da interface ---
@@ -1447,6 +1595,8 @@ function Hide-LoadingOverlay {
 }
 
 function Run-Task($description, $action) {
+    $uiBusy = [bool]$script:isUiThread     # false dentro dos jobs (nao ha janela)
+    if ($uiBusy) { Enter-AZUiBusy }
     try {
         Update-Status ">> Iniciando: $description..."
         try {
@@ -1480,7 +1630,7 @@ function Run-Task($description, $action) {
             Update-Status $errorDetails
             throw
         }
-    } finally {}
+    } finally { if ($uiBusy) { Exit-AZUiBusy } }
 }
 
 function Confirm-Action($message, $title = "Confirmacao") {
@@ -3341,7 +3491,7 @@ function Reset-Winsock {
 function Invoke-NativeCapture {
     # Executa um programa externo capturando a saida, SEM travar a interface e com TIMEOUT
     # (um 'choco' preso por rede ruim nao congela mais o AZTools). Retorna {ExitCode, Lines}.
-    param([string]$FilePath, [string[]]$Arguments = @(), [int]$TimeoutSec = 180)
+    param([string]$FilePath, [string[]]$Arguments = @(), [int]$TimeoutSec = 180, [hashtable]$Environment = @{})
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $FilePath
     $psi.Arguments = (($Arguments | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }) -join ' ')
@@ -3350,6 +3500,7 @@ function Invoke-NativeCapture {
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    foreach ($ek in $Environment.Keys) { $psi.EnvironmentVariables["$ek"] = "$($Environment[$ek])" }
     $p = [System.Diagnostics.Process]::Start($psi)
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
@@ -3363,7 +3514,7 @@ function Invoke-NativeCapture {
         Start-Sleep -Milliseconds 100
     }
     $p.WaitForExit()
-    return [pscustomobject]@{ ExitCode = $p.ExitCode; Lines = @($outTask.Result -split "\r?\n" | Where-Object { $_ -ne '' }) }
+    return [pscustomobject]@{ ExitCode = $p.ExitCode; Lines = @($outTask.Result -split "\r?\n" | Where-Object { $_ -ne '' }); ErrLines = @($errTask.Result -split "\r?\n" | Where-Object { $_ -ne '' }) }
 }
 
 function Get-ChocoOutdatedList {
@@ -4712,6 +4863,7 @@ function Build-AppTasks {
 }
 
 function Refresh-AZSoftwareList {
+    Save-AZDraft
     Merge-AZCustomApps
     Build-AppTasks
     Populate-AppsTreeView
@@ -5108,6 +5260,7 @@ function Set-AZSharedFromText([string]$Text, [bool]$WriteCache) {
 }
 
 function Load-AZSharedCache {
+    Load-AZDraft   # alteracoes de admin ainda nao publicadas (se houver)
     try {
         if (Test-Path -LiteralPath $script:sharedCacheFile) {
             [void](Set-AZSharedFromText ([System.IO.File]::ReadAllText($script:sharedCacheFile)) $false)
@@ -5116,7 +5269,9 @@ function Load-AZSharedCache {
 }
 
 function Start-AZSharedSync {
-    Start-AZAsync -ArgumentList @($script:config.UpdateBaseUrl) -Work {
+    $readBase = "$($script:settings.SharedBaseUrl)".Trim().TrimEnd('/')
+    if ($readBase -notmatch '^https://') { $readBase = $script:config.UpdateBaseUrl }
+    Start-AZAsync -ArgumentList @($readBase) -Work {
         param($base)
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
         $get = {
@@ -5216,21 +5371,141 @@ function Update-AZAccessUi {
     if ($removeCustomButton) { $removeCustomButton.Enabled = $can }
 }
 
+# --- Rascunho local: alteracoes compartilhadas ainda NAO publicadas (sobrevive ao fechar o AZTools) ---
+$script:sharedDraftFile = Join-Path $script:settingsDir "shared-draft.json"
+
+function ConvertTo-AZSharedJson($d, [string]$By) {
+    $obj = [ordered]@{
+        SchemaVersion = 1
+        UpdatedAt = (Get-Date).ToString("s"); UpdatedBy = $By
+        Policy = [ordered]@{ AllowUserCustomApps = [bool]$d.Policy.AllowUserCustomApps }
+        Admins = @(@($d.Admins) | ForEach-Object { [ordered]@{ User = $_.User; Salt = $_.Salt; Iterations = [int]$_.Iterations; Hash = $_.Hash } })
+        SharedApps = @(@($d.SharedApps) | ForEach-Object { $x = [ordered]@{}; foreach ($k in ($_.Keys | Sort-Object)) { $x[$k] = $_[$k] }; $x })
+    }
+    return (ConvertTo-Json -InputObject $obj -Depth 6).Replace("`r`n", "`n") + "`n"
+}
+
+function Get-AZSharedFingerprint($c) {
+    # Conteudo comparavel (sem data/autor): serve para saber se o rascunho difere do que ja esta publicado
+    if (-not $c) { return "" }
+    $x = ConvertTo-AZSharedJson $c ""
+    return ($x -replace '"UpdatedAt":\s*"[^"]*",?', '' -replace '"UpdatedBy":\s*"[^"]*",?', '')
+}
+
+function Save-AZDraft {
+    try {
+        if (-not $script:sharedDraft) { return }
+        if ((Get-AZSharedFingerprint $script:sharedDraft) -eq (Get-AZSharedFingerprint $script:sharedConfig)) {
+            # Igual ao publicado: nao ha nada pendente
+            if (Test-Path -LiteralPath $script:sharedDraftFile) { Remove-Item -LiteralPath $script:sharedDraftFile -Force }
+            return
+        }
+        if (-not (Test-Path -LiteralPath $script:settingsDir)) { New-Item -Path $script:settingsDir -ItemType Directory -Force | Out-Null }
+        [System.IO.File]::WriteAllText($script:sharedDraftFile, (ConvertTo-AZSharedJson $script:sharedDraft $script:session.User), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { Update-Status "AVISO: nao foi possivel salvar o rascunho local: $($_.Exception.Message)" }
+}
+
+function Clear-AZDraft {
+    $script:sharedDraft = $null
+    try { if (Test-Path -LiteralPath $script:sharedDraftFile) { Remove-Item -LiteralPath $script:sharedDraftFile -Force } } catch { }
+}
+
+function Load-AZDraft {
+    try {
+        if (Test-Path -LiteralPath $script:sharedDraftFile) {
+            $c = ConvertFrom-AZSharedJson ([System.IO.File]::ReadAllText($script:sharedDraftFile))
+            if ($c) { $script:sharedDraft = $c }
+        }
+    } catch { }
+}
+
+# --- Git: chave SSH, repositorio, branch e autor vem das Configuracoes ---
+function Get-AZGitEnv([string]$KeyPath = $null) {
+    if ($null -eq $KeyPath) { $KeyPath = "$($script:settings.GitSshKeyPath)" }
+    $KeyPath = $KeyPath.Trim()
+    $ssh = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+    if ($KeyPath) { $ssh = "ssh -i `"$($KeyPath -replace '\\', '/')`" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new" }
+    return @{ GIT_SSH_COMMAND = $ssh; GIT_TERMINAL_PROMPT = '0' }   # BatchMode/TERMINAL_PROMPT: nunca fica esperando senha
+}
+
+function Invoke-AZGit {
+    param([string[]]$Arguments, [string]$RepoDir = "", [int]$TimeoutSec = 90)
+    $git = Get-Command git.exe -ErrorAction SilentlyContinue
+    if (-not $git) { throw "Git nao encontrado. Instale o Git for Windows (ex.: choco install git) e tente novamente." }
+    $a = New-Object System.Collections.Generic.List[string]
+    if ($RepoDir) { $a.Add('-C'); $a.Add($RepoDir) }
+    $name = "$($script:settings.GitAuthorName)".Trim(); $mail = "$($script:settings.GitAuthorEmail)".Trim()
+    if ($name) { $a.Add('-c'); $a.Add("user.name=$name") }
+    if ($mail) { $a.Add('-c'); $a.Add("user.email=$mail") }
+    foreach ($x in $Arguments) { $a.Add($x) }
+    return (Invoke-NativeCapture -FilePath $git.Source -Arguments $a.ToArray() -TimeoutSec $TimeoutSec -Environment (Get-AZGitEnv))
+}
+
+function Test-AZGitConnection {
+    # Usada pelo Configurador com os valores digitados na tela (ainda nao salvos)
+    param([string]$Url, [string]$Branch, [string]$KeyPath)
+    $git = Get-Command git.exe -ErrorAction SilentlyContinue
+    if (-not $git) { return @{ Ok = $false; Message = "Git nao encontrado (instale o Git for Windows)." } }
+    if (-not $Url) { return @{ Ok = $false; Message = "Informe o endereco do repositorio remoto." } }
+    if (-not $Branch) { $Branch = 'main' }
+    if ($KeyPath -and -not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) { return @{ Ok = $false; Message = "Arquivo da chave SSH nao encontrado: $KeyPath" } }
+    try {
+        $r = Invoke-NativeCapture -FilePath $git.Source -Arguments @('ls-remote', '--heads', '--', $Url, $Branch) -TimeoutSec 30 -Environment (Get-AZGitEnv $KeyPath)
+        if ($r.ExitCode -eq 0 -and @($r.Lines).Count -gt 0) { return @{ Ok = $true; Message = "Conexao OK: o repositorio respondeu e a branch '$Branch' existe." } }
+        if ($r.ExitCode -eq 0) { return @{ Ok = $false; Message = "Conectou, mas a branch '$Branch' nao existe nesse repositorio." } }
+        $why = (@($r.ErrLines) | Where-Object { $_ } | Select-Object -First 2) -join ' '
+        return @{ Ok = $false; Message = "Falha ($($r.ExitCode)): $why" }
+    } catch { return @{ Ok = $false; Message = "Falha: $($_.Exception.Message)" } }
+}
+
+function Resolve-AZRepo {
+    # Pasta local do repositorio: a configurada, ou clona do endereco remoto das Configuracoes
+    $repo = "$($script:settings.RepoPath)".Trim()
+    if ($repo -and (Test-Path -LiteralPath (Join-Path $repo ".git"))) { return $repo }
+    $url = "$($script:settings.GitRemoteUrl)".Trim()
+    $branch = "$($script:settings.GitBranch)".Trim(); if (-not $branch) { $branch = 'main' }
+    if ($url) {
+        $target = if ($repo) { $repo } else { Join-Path $env:LOCALAPPDATA "AZTools\repo" }
+        $hasFiles = (Test-Path -LiteralPath $target) -and (@(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue).Count -gt 0)
+        if (-not $hasFiles -and (Confirm-Action "Nao ha copia local do repositorio.`n`nClonar agora?`n$url`npara: $target")) {
+            Update-Status "Clonando $url (branch $branch)..."
+            $r = Invoke-AZGit -Arguments @('clone', '--branch', $branch, '--', $url, $target) -TimeoutSec 300
+            if ($r.ExitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $target ".git"))) {
+                $script:settings.RepoPath = $target; [void](Save-AZSettings)
+                Update-Status "Repositorio clonado em $target."
+                return $target
+            }
+            $why = (@($r.ErrLines) + @($r.Lines) | Where-Object { $_ } | Select-Object -Last 3) -join ' | '
+            [System.Windows.Forms.MessageBox]::Show($form, "Nao foi possivel clonar o repositorio.`n`n$why`n`nConfira o endereco e a chave SSH em Configuracoes (engrenagem) > Repositorio Git.", "Publicar", "OK", "Error") | Out-Null
+            return $null
+        }
+    }
+    $fb = New-Object System.Windows.Forms.FolderBrowserDialog
+    $fb.Description = "Selecione a pasta do repositorio local do AZTools (a que contem a pasta .git)"
+    if ($fb.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+    if (-not (Test-Path -LiteralPath (Join-Path $fb.SelectedPath ".git"))) { [System.Windows.Forms.MessageBox]::Show($form, "Essa pasta nao e um repositorio git (sem .git).", "Publicar", "OK", "Warning") | Out-Null; return $null }
+    $script:settings.RepoPath = $fb.SelectedPath; [void](Save-AZSettings)
+    return $fb.SelectedPath
+}
+
 function Invoke-AZLogin {
     if ([datetime]::Now -lt $script:loginLockUntil) {
         $s = [int]($script:loginLockUntil - [datetime]::Now).TotalSeconds
         [System.Windows.Forms.MessageBox]::Show($form, "Muitas tentativas. Aguarde $s s.", "Login", "OK", "Warning") | Out-Null; return
     }
-    $shared = Get-AZEffectiveShared
-    $admins = @($shared.Admins)
+    # Admins publicados + admins criados neste PC e ainda nao publicados (rascunho salvo em disco)
+    $pub = @($script:sharedConfig.Admins | Where-Object { $_ })
+    $admins = @($pub) + @($script:sharedDraft.Admins | Where-Object { $a = $_; $a -and -not (@($pub | Where-Object { $_.User -ieq $a.User }).Count -gt 0) })
     if ($admins.Count -eq 0) {
-        $r = Show-AZCredentialDialog -Title "Criar administrador inicial" -Mode Create -Hint "Nenhum administrador cadastrado. Crie o primeiro: ele so passa a valer para todos depois de PUBLICADO no repositorio."
+        $r = Show-AZCredentialDialog -Title "Criar administrador inicial" -Mode Create -Hint "Nenhum administrador cadastrado. Crie o primeiro; ele fica salvo neste PC e, ao PUBLICAR, vai para o repositorio git e vale para todos."
         if (-not $r) { return }
         $d = Get-AZDraft
-        $d.Admins = @(New-AZPasswordRecord $r.User $r.Password)
+        $d.Admins = @(@($d.Admins) + (New-AZPasswordRecord $r.User $r.Password))
         $script:session = @{ Role = 'Admin'; User = $r.User }
+        Save-AZDraft
         Update-AZAccessUi; Refresh-AZSoftwareList
-        Update-Status "Administrador '$($r.User)' criado (pendente de publicacao). Use o menu Admin > Administracao > Publicar."
+        Update-Status "Administrador '$($r.User)' criado e salvo neste PC (ainda nao publicado no git)."
+        if (Confirm-Action "Administrador '$($r.User)' criado e salvo neste computador.`n`nPara que ele valha para todos (e o AZTools nao peca para criar de novo em outras maquinas), precisa ser PUBLICADO no repositorio git agora.`n`nPublicar agora?") { Publish-AZSharedConfig }
         return
     }
     $r = Show-AZCredentialDialog -Title "Entrar como administrador" -Mode Login
@@ -5244,6 +5519,7 @@ function Invoke-AZLogin {
         $script:session = @{ Role = 'Admin'; User = "$($rec.User)" }
         Update-AZAccessUi; Refresh-AZSoftwareList
         Update-Status "Login realizado: perfil Administrador ($($rec.User))."
+        if ($script:sharedDraft -and (Test-Path -LiteralPath $script:sharedDraftFile)) { Update-Status "AVISO: ha alteracoes compartilhadas NAO publicadas neste PC (menu Admin > Administracao > Publicar)." }
         Play-AZSound "Success"
     } else {
         $script:loginFails++
@@ -5254,62 +5530,80 @@ function Invoke-AZLogin {
 }
 
 function Invoke-AZLogout {
-    if ($script:sharedDraft) {
-        if (-not (Confirm-Action "Ha alteracoes compartilhadas NAO publicadas. Sair e descarta-las?")) { return }
-        $script:sharedDraft = $null
-    }
+    # O rascunho nao publicado continua salvo em disco; so deixa de ser exibido para quem nao e admin
+    $pending = [bool]($script:sharedDraft -and (Test-Path -LiteralPath $script:sharedDraftFile))
     $script:session = @{ Role = 'Usuario'; User = '' }
     Update-AZAccessUi; Refresh-AZSoftwareList
-    Update-Status "Sessao encerrada: perfil Usuario."
+    Update-Status "Sessao encerrada: perfil Usuario.$(if ($pending) { ' Alteracoes nao publicadas continuam salvas neste PC.' })"
 }
 
 function Publish-AZSharedConfig {
     if (-not (Test-AZIsAdmin)) { return }
     $d = Get-AZDraft
-    if (@($d.Admins).Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("Cadastre pelo menos um administrador antes de publicar.", "Publicar", "OK", "Warning") | Out-Null; return }
-    $repo = "$($script:settings.RepoPath)"
-    if (-not $repo -or -not (Test-Path -LiteralPath (Join-Path $repo ".git"))) {
-        $fb = New-Object System.Windows.Forms.FolderBrowserDialog
-        $fb.Description = "Selecione a pasta do repositorio local do AZTools (a que contem a pasta .git)"
-        if ($fb.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
-        $repo = $fb.SelectedPath
-        if (-not (Test-Path -LiteralPath (Join-Path $repo ".git"))) { [System.Windows.Forms.MessageBox]::Show("Essa pasta nao e um repositorio git (sem .git).", "Publicar", "OK", "Warning") | Out-Null; return }
-        $script:settings.RepoPath = $repo; [void](Save-AZSettings)
-    }
-    $obj = [ordered]@{
-        SchemaVersion = 1
-        UpdatedAt = (Get-Date).ToString("s"); UpdatedBy = $script:session.User
-        Policy = [ordered]@{ AllowUserCustomApps = [bool]$d.Policy.AllowUserCustomApps }
-        Admins = @(@($d.Admins) | ForEach-Object { [ordered]@{ User = $_.User; Salt = $_.Salt; Iterations = [int]$_.Iterations; Hash = $_.Hash } })
-        SharedApps = @(@($d.SharedApps) | ForEach-Object { $x = [ordered]@{}; foreach ($k in ($_.Keys | Sort-Object)) { $x[$k] = $_[$k] }; $x })
-    }
-    $json = (ConvertTo-Json -InputObject $obj -Depth 6).Replace("`r`n", "`n") + "`n"
-    $enc = New-Object System.Text.UTF8Encoding($false)
-    $jsonPath = Join-Path $repo "shared-config.json"; $hashPath = Join-Path $repo "shared-config.json.sha256"
-    [System.IO.File]::WriteAllText($jsonPath, $json, $enc)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $hash = ([BitConverter]::ToString($sha.ComputeHash($enc.GetBytes($json))) -replace '-', '').ToLower()
-    [System.IO.File]::WriteAllText($hashPath, "$hash`n", $enc)
-    Update-Status "Arquivos gerados em $repo (shared-config.json e .sha256)."
-    $published = $false
-    $git = Get-Command git.exe -ErrorAction SilentlyContinue
-    if ($git -and (Confirm-Action "Arquivos gerados em:`n$repo`n`nExecutar agora 'git add', 'commit' e 'push' desses 2 arquivos para o repositorio remoto?")) {
-        try {
-            $null = Invoke-NativeCapture -FilePath $git.Source -Arguments @('-C', $repo, 'add', 'shared-config.json', 'shared-config.json.sha256') -TimeoutSec 60
-            $c = Invoke-NativeCapture -FilePath $git.Source -Arguments @('-C', $repo, 'commit', '-m', "Atualiza configuracao compartilhada do AZTools ($($script:session.User))", '--', 'shared-config.json', 'shared-config.json.sha256') -TimeoutSec 60
-            foreach ($l in $c.Lines) { Update-Status "   git: $l" }
-            $p = Invoke-NativeCapture -FilePath $git.Source -Arguments @('-C', $repo, 'push') -TimeoutSec 90
-            foreach ($l in $p.Lines) { Update-Status "   git: $l" }
-            if ($p.ExitCode -eq 0) { $published = $true } else { Update-Status "ERRO: git push terminou com codigo $($p.ExitCode). Faca o push manualmente." }
-        } catch { Update-Status "ERRO no git: $($_.Exception.Message). Faca commit/push manualmente." }
-    } else {
-        Update-Status "Faca 'git add', 'commit' e 'push' de shared-config.json e shared-config.json.sha256 para publicar para todos."
-    }
-    # O que foi gerado passa a ser a configuracao efetiva local; o rascunho so e descartado se o push funcionou
-    [void](Set-AZSharedFromText $json $true)
-    if ($published) { $script:sharedDraft = $null; Update-Status "Configuracao compartilhada PUBLICADA. Os demais usuarios recebem ao abrir o AZTools." }
-    else { Update-Status "Configuracao salva localmente; pendente de push." }
-    Refresh-AZSoftwareList
+    if (@($d.Admins).Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Cadastre pelo menos um administrador antes de publicar.", "Publicar", "OK", "Warning") | Out-Null; return }
+    $branch = "$($script:settings.GitBranch)".Trim(); if (-not $branch) { $branch = 'main' }
+    $remote = "$($script:settings.GitRemoteUrl)".Trim()
+    if (-not (Confirm-Action "Publicar a configuracao compartilhada no repositorio?`n`nRepositorio: $(if ($remote) { $remote } else { '(pasta local configurada)' })`nBranch: $branch`n`nSera feito: pull, commit e push de shared-config.json e shared-config.json.sha256.`n(Endereco, chave e branch ficam em Configuracoes > Repositorio Git.)")) { return }
+
+    Save-AZDraft   # garante que nada se perde se o git falhar
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        $repo = Resolve-AZRepo
+        if (-not $repo) { return }
+        Update-Status "Publicando em $repo (branch $branch)..."
+
+        # 1) traz o que ja esta no remoto (evita push rejeitado)
+        $pull = Invoke-AZGit -Arguments @('pull', '--ff-only', 'origin', $branch) -RepoDir $repo -TimeoutSec 120
+        if ($pull.ExitCode -ne 0) {
+            $why = (@($pull.ErrLines) + @($pull.Lines) | Where-Object { $_ } | Select-Object -Last 4) -join "`n"
+            throw "git pull falhou (codigo $($pull.ExitCode)):`n$why"
+        }
+
+        # 1b) se o remoto ja tem exatamente esta configuracao, nao gera commit so por causa da data
+        $existingPath = Join-Path $repo "shared-config.json"
+        if (Test-Path -LiteralPath $existingPath) {
+            $existingText = [System.IO.File]::ReadAllText($existingPath)
+            $ex = ConvertFrom-AZSharedJson $existingText
+            if ($ex -and (Get-AZSharedFingerprint $ex) -eq (Get-AZSharedFingerprint $d)) {
+                [void](Set-AZSharedFromText $existingText $true)
+                Clear-AZDraft; Refresh-AZSoftwareList
+                Update-Status "O repositorio ja tem exatamente esta configuracao: nada a publicar."
+                [System.Windows.Forms.MessageBox]::Show($form, "O repositorio ja esta atualizado com esta configuracao. Nada novo para publicar.", "Publicar", "OK", "Information") | Out-Null
+                return
+            }
+        }
+
+        # 2) grava os arquivos (LF; o hash e do arquivo exatamente como vai para o GitHub)
+        $json = ConvertTo-AZSharedJson $d $script:session.User
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText((Join-Path $repo "shared-config.json"), $json, $enc)
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $hash = ([BitConverter]::ToString($sha.ComputeHash($enc.GetBytes($json))) -replace '-', '').ToLower()
+        [System.IO.File]::WriteAllText((Join-Path $repo "shared-config.json.sha256"), "$hash`n", $enc)
+
+        # 3) add / commit / push
+        $add = Invoke-AZGit -Arguments @('add', '--', 'shared-config.json', 'shared-config.json.sha256') -RepoDir $repo
+        if ($add.ExitCode -ne 0) { throw "git add falhou: $((@($add.ErrLines) | Select-Object -First 2) -join ' ')" }
+        $st = Invoke-AZGit -Arguments @('status', '--porcelain', '--', 'shared-config.json', 'shared-config.json.sha256') -RepoDir $repo
+        if (@($st.Lines | Where-Object { $_ }).Count -gt 0) {
+            $c = Invoke-AZGit -Arguments @('commit', '-m', "Atualiza configuracao compartilhada do AZTools ($($script:session.User))", '--', 'shared-config.json', 'shared-config.json.sha256') -RepoDir $repo
+            if ($c.ExitCode -ne 0) { throw "git commit falhou:`n$((@($c.ErrLines) + @($c.Lines) | Where-Object { $_ } | Select-Object -Last 3) -join "`n")" }
+            Update-Status "   git: commit criado."
+        } else { Update-Status "   git: nada novo para commitar (o repositorio ja tem esta configuracao)." }
+        $p = Invoke-AZGit -Arguments @('push', 'origin', "HEAD:refs/heads/$branch") -RepoDir $repo -TimeoutSec 120
+        foreach ($l in @($p.ErrLines) + @($p.Lines)) { if ($l) { Update-Status "   git: $l" } }
+        if ($p.ExitCode -ne 0) { throw "git push falhou (codigo $($p.ExitCode)):`n$((@($p.ErrLines) | Where-Object { $_ } | Select-Object -Last 4) -join "`n")" }
+
+        # 4) pronto: o publicado passa a ser a configuracao efetiva e o rascunho some
+        [void](Set-AZSharedFromText $json $true)
+        Clear-AZDraft
+        Refresh-AZSoftwareList
+        Update-Status "Configuracao compartilhada PUBLICADA no git. Os demais usuarios recebem ao abrir o AZTools."
+        [System.Windows.Forms.MessageBox]::Show($form, "Configuracao publicada com sucesso no repositorio (branch $branch).`n`nOs demais usuarios recebem ao abrir o AZTools (o GitHub pode levar alguns minutos para refletir).", "Publicar", "OK", "Information") | Out-Null
+    } catch {
+        Update-Status "ERRO ao publicar: $($_.Exception.Message)"
+        [System.Windows.Forms.MessageBox]::Show($form, "Nao foi possivel publicar no git.`n`n$($_.Exception.Message)`n`nNada foi perdido: o rascunho (admins e itens) continua salvo neste PC.`nConfira endereco, chave SSH e branch em Configuracoes (engrenagem) > Repositorio Git.", "Publicar", "OK", "Error") | Out-Null
+    } finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
 }
 
 function Show-AZAdmin {
@@ -5341,6 +5635,7 @@ function Show-AZAdmin {
 
     $script:admRefresh = {
         $d = Get-AZDraft; $u = $script:admUi
+        Save-AZDraft   # tudo que muda aqui fica salvo neste PC ate ser publicado
         $u.List.BeginUpdate(); $u.List.Items.Clear()
         foreach ($a in @($d.SharedApps)) {
             $tipo = switch ($a.Kind) { 'choco' { 'Chocolatey' } 'url' { 'Instalador URL' } default { 'Link web' } }
@@ -5350,9 +5645,10 @@ function Show-AZAdmin {
         $u.List.EndUpdate()
         $u.Admins.Items.Clear(); foreach ($a in @($d.Admins)) { [void]$u.Admins.Items.Add("$($a.User)") }
         $u.Allow.Checked = [bool]$d.Policy.AllowUserCustomApps
-        $u.Info.Text = "Alteracoes ficam locais ate clicar em 'Publicar' (gera shared-config.json + .sha256 na pasta do repositorio e, se confirmar, faz o git push). Pasta atual: $(if ($script:settings.RepoPath) { $script:settings.RepoPath } else { '(nao definida)' })"
+        $pend = if (Test-Path -LiteralPath $script:sharedDraftFile) { "HA ALTERACOES NAO PUBLICADAS (salvas neste PC). " } else { "" }
+        $u.Info.Text = "$($pend)Publicar faz pull + commit + push de shared-config.json no repositorio: $(if ($script:settings.GitRemoteUrl) { $script:settings.GitRemoteUrl } else { '(defina em Configuracoes)' }), branch $(if ($script:settings.GitBranch) { $script:settings.GitBranch } else { 'main' }). Endereco, chave SSH e pasta local: Configuracoes > Repositorio Git."
     }
-    $ui.Allow.Add_CheckedChanged({ (Get-AZDraft).Policy.AllowUserCustomApps = $script:admUi.Allow.Checked; Update-AZAccessUi })
+    $ui.Allow.Add_CheckedChanged({ (Get-AZDraft).Policy.AllowUserCustomApps = $script:admUi.Allow.Checked; Save-AZDraft; Update-AZAccessUi })
     $bAdd.Add_Click({ Show-AZAddSoftware -ForceShared; & $script:admRefresh })
     $bDel.Add_Click({
         $u = $script:admUi
@@ -5534,32 +5830,47 @@ function Start-Execution {
         }
     }
 
+    $script:progTotalAll = [math]::Max(1, $interactiveTasksToRun.Count + $backgroundTasksToRun.Count)
+    Set-AZProgress 0 "Iniciando..."
+
     # --- ETAPA 3: Executar tarefas interativas ---
     if ($interactiveTasksToRun.Count -gt 0) {
         Update-Status "Executando $($interactiveTasksToRun.Count) tarefa(s) interativa(s)..."
+        $iIdx = 0
         foreach ($task in $interactiveTasksToRun) {
+            $script:progTaskSw = [System.Diagnostics.Stopwatch]::StartNew()
+            Set-AZProgress (100.0 * $iIdx / $script:progTotalAll) "Tarefa $($iIdx + 1) de $($script:progTotalAll): $($task.Name)" $false $true (100.0 * ($iIdx + 1) / $script:progTotalAll)
+            [System.Windows.Forms.Application]::DoEvents()
             try {
                 $action = $task.Definition.Action
                 Run-Task -description $task.Name -action $action
             } catch {
                 $script:interactiveFailed = $true
+                Set-AZProgress (100.0 * ($iIdx + 1) / $script:progTotalAll) "Falha em: $($task.Name)" $true
                 if ($stopOnFail) {
                     Update-Status "Execucao interrompida por falha em tarefa interativa."
                     Play-AZSound "Error"
                     return
                 }
             }
+            $iIdx++
+            Set-AZProgress (100.0 * $iIdx / $script:progTotalAll) "Tarefa $iIdx de $($script:progTotalAll) concluida"
         }
     }
 
     # --- ETAPA 4: Executar tarefas de fundo ---
     if ($backgroundTasksToRun.Count -eq 0) {
+        Set-AZProgress 100 $(if ($script:interactiveFailed) { "Concluido com falhas" } else { "Concluido" }) $script:interactiveFailed
         Update-Status "Processo concluido."
         Play-AZSound $(if ($script:interactiveFailed) { "Error" } else { "Success" })
         $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $true } })
         return
     }
 
+    $script:progBase = 100.0 * $interactiveTasksToRun.Count / $script:progTotalAll
+    $script:progSpan = 100.0 * $backgroundTasksToRun.Count / $script:progTotalAll
+    $script:progBgTotal = $backgroundTasksToRun.Count; $script:progIdx = 0; $script:progSub = 0; $script:progName = ""
+    Set-AZProgress $script:progBase "Iniciando tarefas em segundo plano..."
     Update-Status "Iniciando a execucao de $($backgroundTasksToRun.Count) tarefa(s) em segundo plano..."
     
     $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $false } })
@@ -5602,6 +5913,7 @@ function Start-Execution {
 
         $total = $tasks.Count; $c = 0; $failed = $false
         foreach ($task in $tasks) {
+            Write-Output ("TASKSTART:{0}:{1}:{2}" -f ($c + 1), $total, $task.Name)
             try {
                 $action = if ($task.Definition -is [hashtable]) { $task.Definition.Action } else { $task.Definition }
                 Run-Task -description $task.Name -action $action
@@ -5756,7 +6068,8 @@ function Start-ResetWebExperience {
 
 # --- CRIAcaO DO FORMULARiO (continuacao) ---
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'AZTools 2.2 || Build 27112026'
+$form.Text = 'AZTools || CDW'
+$script:appVersionInfo = 'AZTools 2.2 - Build 27112026'
 $script:defaultFormIcon = $form.Icon
 $form.Size = New-Object System.Drawing.Size(1200, 700) 
 $form.StartPosition = "CenterScreen"
@@ -5871,6 +6184,11 @@ $tabControl.Add_DrawItem({
         $bgBrush.Dispose(); $fgBrush.Dispose(); $sf.Dispose()
     } catch { }
 })
+$homeTabPage = New-Object System.Windows.Forms.TabPage; $homeTabPage.Text = "Home"
+$script:homePanel = New-Object System.Windows.Forms.FlowLayoutPanel
+$script:homePanel.Dock = "Fill"; $script:homePanel.AutoScroll = $true; $script:homePanel.WrapContents = $true; $script:homePanel.FlowDirection = "LeftToRight"
+$script:homePanel.Padding = New-Object System.Windows.Forms.Padding(10)
+$homeTabPage.Controls.Add($script:homePanel)
 $systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutencao"
 $filesTabPage = New-Object System.Windows.Forms.TabPage; $filesTabPage.Text = "Limpeza de Arquivos e Registros"
 $personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "(BETA) Personalizacao"
@@ -5880,7 +6198,7 @@ $endpointSecurityTabPage = New-Object System.Windows.Forms.TabPage; $endpointSec
 $godModeTabPage = New-Object System.Windows.Forms.TabPage; $godModeTabPage.Text = "God Mode"
 $windowsFeaturesTabPage = New-Object System.Windows.Forms.TabPage; $windowsFeaturesTabPage.Text = "(BETA) Recursos do Windows"
 
-$tabControl.TabPages.AddRange(@($systemTabPage, $filesTabPage, $personalizationTabPage, $softwaresTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $windowsFeaturesTabPage))
+$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $personalizationTabPage, $softwaresTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $windowsFeaturesTabPage))
 Set-AZTabIcons
 
 # --- Criacao e Populacao dos Controles das Abas ---
@@ -6150,6 +6468,14 @@ $godModeTabPage.Controls.Add($godModeGroup)
 # --- Controles Principais (Log, Botoes, Progresso) ---
 $statusGroup = New-Object System.Windows.Forms.GroupBox; $statusGroup.Text = "Log de Execucao";
 $statusBox = New-Object System.Windows.Forms.TextBox; $statusBox.Multiline = $true; $statusBox.Dock = "Fill"; $statusBox.ScrollBars = "Vertical"; $statusBox.Font = "Consolas, 10"; $statusBox.ReadOnly = $true; $statusGroup.Controls.Add($statusBox)
+# Barra de progresso geral (percentual + tarefa atual), abaixo do log
+if ('AZProgressBar' -as [type]) {
+    $script:progressBar = New-Object AZProgressBar
+    $script:progressBar.Dock = "Bottom"; $script:progressBar.Height = 24
+    $script:progressBar.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+    $script:progressBar.Caption = "Pronto"
+    $statusGroup.Controls.Add($script:progressBar)
+}
 $mainButtonPanel = New-Object System.Windows.Forms.Panel; $mainButtonPanel.Height = 40; $mainButtonPanel.Dock = "Bottom"
 
 # Botoes Esquerda (Executar) - AutoSize e Padding maior para destaque
@@ -6201,6 +6527,268 @@ $mainAreaPanel.Controls.AddRange(@($statusGroup, $tabControl))
 $form.Controls.AddRange(@($mainAreaPanel, $titleBar, $mainButtonPanel))
 
 $script:controlsToToggle = @($tabControl, $runAllButton, $runCurrentTabButton, $copyLogButton, $scanChocoButton, $updateChocoButton, $scanRegButton, $searchForUpdateButton, $uninstallRegButton, $clearLogButton, $analyzeRegButton, $backupRegButton, $windowsFeaturesListView, $cleanRegButton)
+# ===================================================================================
+# HOME: botoes de acao rapida e TEMPLATES DE ACAO
+#   - Template = lista nomeada de tarefas (as mesmas das outras abas), executada com um clique.
+#   - Padroes (somente leitura) + templates do usuario (salvos em settings.json > ActionTemplates).
+#   - Cada tarefa e identificada por "grupo|nome" (ex.: "system|Instalar DirectX").
+# ===================================================================================
+$script:azBuiltinTemplates = @(
+    @{ Name = 'Limpeza rapida'; Description = 'Prefetch, lixeira, cache de DNS e cache da Microsoft Store.'
+       Tasks = @('debloat|Limpar Prefetch do Windows', 'debloat|Esvaziar Lixeira', 'maintenance|Limpar Cache de DNS', 'maintenance|Limpar Cache da Microsoft Store (wsreset)') }
+    @{ Name = 'Limpeza completa'; Description = 'Rapida + Limpeza de Disco e temporarios (demorado).'
+       Tasks = @('debloat|Limpar Prefetch do Windows', 'debloat|Esvaziar Lixeira', 'maintenance|Limpar Cache de DNS', 'maintenance|Limpar Cache da Microsoft Store (wsreset)', 'debloat|Executar Limpeza de Disco Avancada (Demorado)', 'debloat|Limpar Arquivos Temporarios de Instalacao (Demorado)') }
+    @{ Name = 'Instalacao basica'; Description = 'Chocolatey, Visual C++ Runtimes, .NET Framework e DirectX.'
+       Tasks = @('system|Instalar Gerenciador de Pacotes Chocolatey', 'system|Instalar Microsoft Visual C++ Runtimes', 'system|Instalar .NET Framework (Mais Recente)', 'system|Instalar DirectX') }
+    @{ Name = 'Windows em dia'; Description = 'Atualizacoes do Windows + SFC + DISM.'
+       Tasks = @('system|Forcar Todas as Atualizacoes do Windows (Vai pedir para reiniciar)', 'maintenance|Verificar Integridade do Sistema (SFC)', 'maintenance|Reparar Imagem do Windows (DISM)') }
+    @{ Name = 'Diagnostico'; Description = 'Resumo, AD/Entra ID, versao do Windows e apps.'
+       Tasks = @('system|Resumo do Sistema (Modelo, Serial, Windows, RAM, Disco, Uptime)', 'system|Validar integracao com Active Directory / Entra ID (resultado no log)', 'system|Diagnosticar versao do Windows e travas de atualizacao (resultado no log)', 'maintenance|Verificar Novas Versoes de Apps (Chocolatey)') }
+    @{ Name = 'Rede e Windows lento'; Description = 'DNS, Winsock e pesquisa do Windows (Iniciar lento).'
+       Tasks = @('maintenance|Limpar Cache de DNS', 'maintenance|Redefinir Catalogo Winsock (requer reinicializacao)', 'maintenance|Redefinir Pesquisa do Windows (WebExperience) - Quando menu iniciar estiver lento') }
+)
+
+# Botoes de um clique (uma tarefa so)
+$script:azQuickButtons = @(
+    @{ Title = 'Chocolatey';             Desc = 'Gerenciador de pacotes';  Key = 'system|Instalar Gerenciador de Pacotes Chocolatey' }
+    @{ Title = 'DirectX';                Desc = 'Instala/atualiza o DirectX';        Key = 'system|Instalar DirectX' }
+    @{ Title = 'Visual C++ Runtimes';    Desc = 'Todos os runtimes';   Key = 'system|Instalar Microsoft Visual C++ Runtimes' }
+    @{ Title = '.NET Framework';         Desc = 'Versao mais recente';               Key = 'system|Instalar .NET Framework (Mais Recente)' }
+    @{ Title = 'Atualizar apps';         Desc = 'choco upgrade all';                 Key = 'maintenance|Atualizar Todos os Apps (Chocolatey - choco upgrade all)' }
+    @{ Title = 'Resumo do sistema';      Desc = 'Modelo, serial, RAM, disco'; Key = 'system|Resumo do Sistema (Modelo, Serial, Windows, RAM, Disco, Uptime)' }
+    @{ Title = 'Integracao AD / Entra';  Desc = 'Maquina e usuario: AD ou Entra?'; Key = 'system|Validar integracao com Active Directory / Entra ID (resultado no log)' }
+    @{ Title = 'Atualizar o Windows';    Desc = 'Todas as atualizacoes'; Key = 'system|Forcar Todas as Atualizacoes do Windows (Vai pedir para reiniciar)' }
+)
+
+function Get-AZTaskCatalog {
+    # Todas as tarefas disponiveis nas abas, em ordem: [{Key; Group; GroupLabel; Name; Definition}]
+    $list = New-Object System.Collections.Generic.List[object]
+    $sources = @(
+        @{ Id = 'system';          Label = 'Sistema';       Table = $script:systemTasks }
+        @{ Id = 'maintenance';     Label = 'Manutencao';    Table = $script:maintenanceTasks }
+        @{ Id = 'personalization'; Label = 'Personalizacao'; Table = $script:personalizationTasks }
+        @{ Id = 'debloat';         Label = 'Otimizacao';    Table = $script:debloatTasks }
+        @{ Id = 'endpoint';        Label = 'Seguranca';     Table = $script:endpointSecurityTasks }
+        @{ Id = 'apps';            Label = 'Software';      Table = $script:appTasks }
+        @{ Id = 'shortcuts';       Label = 'Atalho';        Table = $script:shortcutTasks }
+    )
+    foreach ($s in $sources) {
+        if (-not $s.Table) { continue }
+        foreach ($name in @($s.Table.Keys)) {
+            $list.Add(@{ Key = "$($s.Id)|$name"; Group = $s.Id; GroupLabel = $s.Label; Name = "$name"; Definition = $s.Table[$name] })
+        }
+    }
+    return $list.ToArray()
+}
+
+function Get-AZAllTemplates {
+    $all = New-Object System.Collections.Generic.List[object]
+    foreach ($b in $script:azBuiltinTemplates) { $all.Add(@{ Name = $b.Name; Description = $b.Description; Tasks = @($b.Tasks); Builtin = $true }) }
+    foreach ($t in @($script:settings.ActionTemplates)) {
+        if ($t -and $t.Name) { $all.Add(@{ Name = "$($t.Name)"; Description = "$($t.Description)"; Tasks = @($t.Tasks); Builtin = $false }) }
+    }
+    return $all.ToArray()
+}
+
+function Resolve-AZTemplateTasks($Keys) {
+    # Converte as chaves do template nas tarefas reais (ignora e avisa as que nao existem mais)
+    $byKey = @{}
+    foreach ($c in (Get-AZTaskCatalog)) { $byKey[$c.Key] = $c }
+    $tasks = [System.Collections.ArrayList]::new(); $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($k in @($Keys)) {
+        if ($byKey.ContainsKey("$k")) { [void]$tasks.Add(@{ Name = $byKey["$k"].Name; Definition = $byKey["$k"].Definition }) }
+        else { $missing.Add("$k") }
+    }
+    return @{ Tasks = $tasks; Missing = $missing.ToArray() }
+}
+
+function Invoke-AZTemplate($Template) {
+    if (-not $Template) { return }
+    if ($script:executionJob -and $script:executionJob.State -eq 'Running') { Update-Status "AVISO: ja existe uma execucao em andamento. Aguarde terminar."; return }
+    $r = Resolve-AZTemplateTasks $Template.Tasks
+    foreach ($m in $r.Missing) { Update-Status "AVISO: tarefa nao encontrada no template '$($Template.Name)': $m" }
+    if ($r.Tasks.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Este template nao tem nenhuma tarefa valida.", "Template", "OK", "Warning") | Out-Null; return }
+    $names = @($r.Tasks | ForEach-Object { "- $($_.Name)" })
+    $shown = ($names | Select-Object -First 12) -join "`n"
+    if ($names.Count -gt 12) { $shown += "`n... e mais $($names.Count - 12)" }
+    if (-not (Confirm-Action "Executar '$($Template.Name)' ($($r.Tasks.Count) tarefa(s))?`n`n$shown" "Executar template")) { return }
+    Update-Status "Template '$($Template.Name)': $($r.Tasks.Count) tarefa(s)."
+    Start-Execution -CustomTasks $r.Tasks
+}
+
+function New-AZHomeButton($Title, $Desc, $Tag, [int]$W = 300, [int]$H = 84) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Size = New-Object System.Drawing.Size($W, $H); $b.Margin = New-Object System.Windows.Forms.Padding(6)
+    $b.Text = "$Title`r`n$Desc"; $b.TextAlign = 'MiddleLeft'; $b.Padding = New-Object System.Windows.Forms.Padding(10, 0, 6, 0)
+    $b.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $b.Tag = $Tag
+    return $b
+}
+
+function Build-AZHome {
+    $p = $script:homePanel
+    if (-not $p) { return }
+    $p.SuspendLayout()
+    try {
+        foreach ($c in @($p.Controls)) { $p.Controls.Remove($c); $c.Dispose() }
+        $addHeader = {
+            param($text)
+            $l = New-Object System.Windows.Forms.Label
+            $l.Text = $text; $l.AutoSize = $false; $l.Width = [math]::Max(600, $p.ClientSize.Width - 40); $l.Height = 30
+            $l.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
+            $l.Margin = New-Object System.Windows.Forms.Padding(6, 10, 6, 2); $l.TextAlign = 'BottomLeft'
+            $p.Controls.Add($l); $p.SetFlowBreak($l, $true)
+        }
+        & $addHeader "Templates de acao  (um clique executa a lista de tarefas)"
+        foreach ($t in (Get-AZAllTemplates)) {
+            $title = if ($t.Builtin) { $t.Name } else { "$($t.Name)  (meu)" }
+            $b = New-AZHomeButton $title $t.Description $t
+            $b.Add_Click({ Invoke-AZTemplate $this.Tag })
+            $p.Controls.Add($b)
+        }
+        $p.SetFlowBreak($p.Controls[$p.Controls.Count - 1], $true)
+
+        & $addHeader "Instalar / ajustar agora"
+        foreach ($q in $script:azQuickButtons) {
+            $b = New-AZHomeButton $q.Title $q.Desc @{ Name = $q.Title; Description = $q.Desc; Tasks = @($q.Key); Builtin = $true } 220 74
+            $b.Add_Click({ Invoke-AZTemplate $this.Tag })
+            $p.Controls.Add($b)
+        }
+        $p.SetFlowBreak($p.Controls[$p.Controls.Count - 1], $true)
+
+        & $addHeader "Configurar"
+        $bMgr = New-AZHomeButton "Configurar templates..." "Criar, editar, duplicar e excluir seus templates" $null 300 74
+        $bMgr.Add_Click({ Show-AZTemplateManager })
+        $bNew = New-AZHomeButton "Novo template..." "Escolha as tarefas e salve com um nome" $null 300 74
+        $bNew.Add_Click({ if (Show-AZTemplateEditor $null) { Build-AZHome } })
+        $p.Controls.AddRange(@($bMgr, $bNew))
+    } finally { $p.ResumeLayout($true) }
+    Apply-DarkTheme -Control $p
+}
+
+function Save-AZTemplates($list) {
+    $prev = $script:settings.ActionTemplates
+    $script:settings.ActionTemplates = @($list)
+    if (-not (Save-AZSettings)) { $script:settings.ActionTemplates = $prev; return $false }
+    return $true
+}
+
+function Show-AZTemplateEditor($Template) {
+    # Retorna $true se salvou. $Template = $null para criar um novo; hashtable (nao padrao) para editar.
+    $isNew = ($null -eq $Template)
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = $(if ($isNew) { "Novo template" } else { "Editar template" }); $dlg.Size = New-Object System.Drawing.Size(680, 600)
+    $dlg.StartPosition = "CenterParent"; $dlg.FormBorderStyle = "FixedDialog"; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false; $dlg.TopMost = $true
+    $ui = @{ Dialog = $dlg; Saved = $false; OldName = $(if ($isNew) { "" } else { $Template.Name }) }; $script:tplUi = $ui
+    $dlg.Controls.Add((New-AZUiLabel "Nome:" 15 15 80))
+    $ui.Name = New-Object System.Windows.Forms.TextBox; $ui.Name.Location = New-Object System.Drawing.Point(100, 15); $ui.Name.Width = 540; $ui.Name.MaxLength = 40
+    $dlg.Controls.Add($ui.Name)
+    $dlg.Controls.Add((New-AZUiLabel "Descricao:" 15 48 80))
+    $ui.Desc = New-Object System.Windows.Forms.TextBox; $ui.Desc.Location = New-Object System.Drawing.Point(100, 48); $ui.Desc.Width = 540; $ui.Desc.MaxLength = 120
+    $dlg.Controls.Add($ui.Desc)
+    $dlg.Controls.Add((New-AZUiLabel "Marque as tarefas (executam na ordem da lista; use Subir/Descer):" 15 82 640))
+
+    $ui.List = New-Object System.Windows.Forms.CheckedListBox
+    $ui.List.Location = New-Object System.Drawing.Point(15, 108); $ui.List.Size = New-Object System.Drawing.Size(540, 400); $ui.List.CheckOnClick = $true
+    $ui.Keys = New-Object System.Collections.ArrayList
+    $catalog = @(Get-AZTaskCatalog)
+    $byKey = @{}; foreach ($c in $catalog) { $byKey[$c.Key] = $c }
+    $ordered = New-Object System.Collections.Generic.List[object]
+    $chosenKeys = @(); if (-not $isNew) { $chosenKeys = @($Template.Tasks | Where-Object { $byKey.ContainsKey("$_") }) }
+    foreach ($k in $chosenKeys) { $ordered.Add(@{ Item = $byKey["$k"]; Checked = $true }) }
+    foreach ($c in $catalog) { if ($chosenKeys -notcontains $c.Key) { $ordered.Add(@{ Item = $c; Checked = $false }) } }
+    foreach ($o in $ordered) { [void]$ui.List.Items.Add("[$($o.Item.GroupLabel)] $($o.Item.Name)", $o.Checked); [void]$ui.Keys.Add($o.Item.Key) }
+    $dlg.Controls.Add($ui.List)
+    $bUp = New-AZUiButton "Subir" 565 108 85; $bDown = New-AZUiButton "Descer" 565 142 85
+    $move = {
+        param([int]$delta)
+        $u = $script:tplUi; $i = $u.List.SelectedIndex; $j = $i + $delta
+        if ($i -lt 0 -or $j -lt 0 -or $j -ge $u.List.Items.Count) { return }
+        $ti = $u.List.Items[$i]; $ci = $u.List.GetItemChecked($i); $tj = $u.List.Items[$j]; $cj = $u.List.GetItemChecked($j)
+        $u.List.Items[$i] = $tj; $u.List.SetItemChecked($i, $cj); $u.List.Items[$j] = $ti; $u.List.SetItemChecked($j, $ci)
+        $ki = $u.Keys[$i]; $u.Keys[$i] = $u.Keys[$j]; $u.Keys[$j] = $ki
+        $u.List.SelectedIndex = $j
+    }
+    $script:tplMove = $move
+    $bUp.Add_Click({ & $script:tplMove -1 }); $bDown.Add_Click({ & $script:tplMove 1 })
+    $dlg.Controls.AddRange(@($bUp, $bDown))
+    if (-not $isNew) { $ui.Name.Text = "$($Template.Name)"; $ui.Desc.Text = "$($Template.Description)" }
+
+    $bOk = New-AZUiButton "Salvar" 455 520 95; $bCancel = New-AZUiButton "Cancelar" 560 520 95
+    $bCancel.Add_Click({ $script:tplUi.Dialog.Close() })
+    $bOk.Add_Click({
+        $u = $script:tplUi
+        $name = ($u.Name.Text -replace '[\x00-\x1F]', '').Trim(); $desc = ($u.Desc.Text -replace '[\x00-\x1F]', '').Trim()
+        if ($name.Length -lt 2) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Informe um nome (minimo 2 caracteres).", "Template", "OK", "Warning") | Out-Null; return }
+        $taken = @(Get-AZAllTemplates | Where-Object { $_.Name -ieq $name -and $_.Name -ine $u.OldName })
+        if ($taken.Count -gt 0) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Ja existe um template chamado '$name'.", "Template", "OK", "Warning") | Out-Null; return }
+        $keys = @(); for ($i = 0; $i -lt $u.List.Items.Count; $i++) { if ($u.List.GetItemChecked($i)) { $keys += "$($u.Keys[$i])" } }
+        if ($keys.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Marque pelo menos uma tarefa.", "Template", "OK", "Warning") | Out-Null; return }
+        $others = @($script:settings.ActionTemplates | Where-Object { $_ -and $_.Name -ine $u.OldName })
+        $mine = @{ Name = $name; Description = $desc; Tasks = $keys }
+        # na edicao, o template volta para a mesma posicao
+        $all = @(); $placed = $false
+        foreach ($t in @($script:settings.ActionTemplates)) { if ($t -and $t.Name -ieq $u.OldName -and $u.OldName) { $all += $mine; $placed = $true } elseif ($t) { $all += $t } }
+        if (-not $placed) { $all += $mine }
+        if (Save-AZTemplates $all) { $u.Saved = $true; Update-Status "Template salvo: $name ($($keys.Count) tarefa(s))."; Build-AZHome; $u.Dialog.Close() }
+        else { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Nao foi possivel salvar as configuracoes.", "Template", "OK", "Error") | Out-Null }
+    })
+    $dlg.Controls.AddRange(@($bOk, $bCancel))
+    Apply-DarkTheme -Control $dlg
+    [void]$dlg.ShowDialog($form)
+    $saved = $ui.Saved
+    $dlg.Dispose()
+    return $saved
+}
+
+function Show-AZTemplateManager {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Templates de acao"; $dlg.Size = New-Object System.Drawing.Size(640, 470)
+    $dlg.StartPosition = "CenterParent"; $dlg.FormBorderStyle = "FixedDialog"; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false; $dlg.TopMost = $true
+    $ui = @{ Dialog = $dlg }; $script:tplMgr = $ui
+    $ui.List = New-Object System.Windows.Forms.ListBox; $ui.List.Location = New-Object System.Drawing.Point(15, 15); $ui.List.Size = New-Object System.Drawing.Size(400, 360)
+    $ui.Info = New-AZUiLabel "" 15 380 400; $ui.Info.Height = 45; $ui.Info.TextAlign = "TopLeft"
+    $bNew = New-AZUiButton "Novo..." 430 15 180; $bEdit = New-AZUiButton "Editar..." 430 50 180; $bDup = New-AZUiButton "Duplicar" 430 85 180
+    $bDel = New-AZUiButton "Excluir" 430 120 180; $bClose = New-AZUiButton "Fechar" 430 390 180
+    $dlg.Controls.AddRange(@($ui.List, $ui.Info, $bNew, $bEdit, $bDup, $bDel, $bClose))
+    $script:tplMgrRefresh = {
+        $u = $script:tplMgr; $u.All = @(Get-AZAllTemplates)
+        $u.List.Items.Clear()
+        foreach ($t in $u.All) { [void]$u.List.Items.Add($(if ($t.Builtin) { "$($t.Name)   (padrao)" } else { "$($t.Name)   (meu)" })) }
+        Build-AZHome
+    }
+    $ui.List.Add_SelectedIndexChanged({
+        $u = $script:tplMgr; $i = $u.List.SelectedIndex
+        if ($i -ge 0 -and $i -lt $u.All.Count) { $t = $u.All[$i]; $u.Info.Text = "$($t.Description)`n$(@($t.Tasks).Count) tarefa(s)$(if ($t.Builtin) { ' - padrao: use Duplicar para personalizar.' })" }
+    })
+    $bNew.Add_Click({ if (Show-AZTemplateEditor $null) { & $script:tplMgrRefresh } })
+    $bEdit.Add_Click({
+        $u = $script:tplMgr; $i = $u.List.SelectedIndex; if ($i -lt 0) { return }
+        $t = $u.All[$i]
+        if ($t.Builtin) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Templates padrao nao podem ser editados. Use 'Duplicar' para criar uma copia sua.", "Templates", "OK", "Information") | Out-Null; return }
+        if (Show-AZTemplateEditor $t) { & $script:tplMgrRefresh }
+    })
+    $bDup.Add_Click({
+        $u = $script:tplMgr; $i = $u.List.SelectedIndex; if ($i -lt 0) { return }
+        $t = $u.All[$i]
+        $base = "$($t.Name) (copia)"; $n = $base; $k = 2
+        while (@(Get-AZAllTemplates | Where-Object { $_.Name -ieq $n }).Count -gt 0) { $n = "$base $k"; $k++ }
+        $copy = @{ Name = $n; Description = "$($t.Description)"; Tasks = @($t.Tasks) }
+        if (Save-AZTemplates (@($script:settings.ActionTemplates | Where-Object { $_ }) + $copy)) { & $script:tplMgrRefresh }
+    })
+    $bDel.Add_Click({
+        $u = $script:tplMgr; $i = $u.List.SelectedIndex; if ($i -lt 0) { return }
+        $t = $u.All[$i]
+        if ($t.Builtin) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Templates padrao nao podem ser excluidos.", "Templates", "OK", "Information") | Out-Null; return }
+        if (-not (Confirm-Action "Excluir o template '$($t.Name)'?")) { return }
+        if (Save-AZTemplates @($script:settings.ActionTemplates | Where-Object { $_ -and $_.Name -ine $t.Name })) { & $script:tplMgrRefresh }
+    })
+    $bClose.Add_Click({ $script:tplMgr.Dialog.Close() })
+    & $script:tplMgrRefresh
+    Apply-DarkTheme -Control $dlg
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
 # --- LOGICA PRINCIPAL E EVENTOS ---
 
 # =================================================================================================
@@ -6332,6 +6920,7 @@ Populate-AppsTreeView
 $debloatTasks.Keys | ForEach-Object { $debloatCheckedListBox.Items.Add($_, $false) }
 $endpointSecurityTasks.Keys | ForEach-Object { $endpointSecurityCheckedListBox.Items.Add($_, $false) }
 Register-AZRunHandlers
+Build-AZHome   # aba Home: templates e botoes de acao rapida
 Add-ListViewColumns $bloatwarePanel.Control @("(#)", "Nome", "Status")
 
 
@@ -6411,19 +7000,32 @@ $script:progressTimer.Add_Tick({
         foreach ($msg in $messages) {
             if ($msg -isnot [string]) { continue }
             
-            if ($msg.StartsWith("PROGRESS:")) {
+            if ($msg.StartsWith("TASKSTART:")) {
+                $ps = $msg.Split(":", 4)
+                $script:progIdx = [int]$ps[1]; $script:progBgTotal = [int]$ps[2]; $script:progName = $ps[3]; $script:progSub = 0
+                $script:progTaskSw = [System.Diagnostics.Stopwatch]::StartNew()
+                Update-AZJobProgress
+            }
+            elseif ($msg.StartsWith("PROGRESS:")) {
                 $parts = $msg.Split(":")
                 $percent = [int]$parts[1]; $taskName = $parts[2]
+                $script:progSub = 0
+                Set-AZProgress ($script:progBase + $script:progSpan * $percent / 100.0) "Tarefa $([math]::Round($percent * $script:progBgTotal / 100.0)) de $($script:progBgTotal) concluida: $taskName"
                 Update-Status "[$percent%] Executando: $taskName..."
                 if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) {
                     $script:loadingOverlay.Controls[0].Text = "Executando: $taskName..."
                 }
             }
             elseif ($msg.StartsWith("LOG:")) {
-                Update-Status $msg.Substring(4)
+                $logText = $msg.Substring(4)
+                Update-Status $logText
+                # Tarefas que informam "[NN%] ..." movem a barra dentro da tarefa atual
+                if ($logText -match '^\[(\d{1,3})%\]') { $script:progSub = [math]::Min(100, [int]$Matches[1]); Update-AZJobProgress }
             }
         }
     }
+
+    if ($script:executionJob -and $script:executionJob.State -eq 'Running' -and $script:progIdx -gt 0) { Update-AZJobProgress }   # mantem tempo/animacao vivos
 
     if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped')) {
         $script:progressTimer.Stop()
@@ -6452,6 +7054,7 @@ $script:progressTimer.Add_Tick({
         $resetShutdownTimer.Invoke() # Reseta a contagem para 15:00
 #        $script:shutdownTimer.Start() # Retoma o timer
         
+        Set-AZProgress 100 $(if ($anyTaskFailed -or $script:interactiveFailed) { "Concluido com falhas" } else { "Concluido" }) ($anyTaskFailed -or $script:interactiveFailed)
         if ($anyTaskFailed -or $script:interactiveFailed) {
             Update-Status "Execucao concluida com uma ou mais falhas."
             Play-AZSound "Error"
@@ -6809,6 +7412,9 @@ function Load-AZCfgUi {
     $ui.SoundsCheck.Checked = [bool]$w.SoundsEnabled
     $ui.AutoCheck.Checked = [bool]$w.AutoAnalyze
     $ui.TopCheck.Checked = [bool]$w.AlwaysOnTop
+    $ui.GitRead.Text = "$($w.SharedBaseUrl)"; $ui.GitRemote.Text = "$($w.GitRemoteUrl)"; $ui.GitBranch.Text = "$($w.GitBranch)"
+    $ui.RepoPath.Text = "$($w.RepoPath)"; $ui.GitKey.Text = "$($w.GitSshKeyPath)"; $ui.GitName.Text = "$($w.GitAuthorName)"; $ui.GitMail.Text = "$($w.GitAuthorEmail)"
+    $ui.GitResult.Text = ""
     $ui.LayoutCombo.SelectedItem = $(if ($script:layoutModels.Contains("$($w.Layout)")) { "$($w.Layout)" } else { "Classico" })
     foreach ($evt in @('Open', 'Start', 'Success', 'Error')) {
         $row = $ui.Sounds[$evt]; $spec = "$($w["Sound$evt"])"
@@ -6835,6 +7441,15 @@ function Save-AZCfgUi {
         $w.SoundsEnabled = $ui.SoundsCheck.Checked
         $w.AutoAnalyze = $ui.AutoCheck.Checked
         $w.AlwaysOnTop = $ui.TopCheck.Checked
+        # Repositorio Git / compartilhamento (valida antes de salvar)
+        $gRead = $ui.GitRead.Text.Trim(); if ($gRead -and $gRead -notmatch '^https://\S+$') { throw "O endereco de leitura deve comecar com https:// (ou ficar vazio para usar o padrao)." }
+        $gRemote = $ui.GitRemote.Text.Trim(); if ($gRemote -and $gRemote -notmatch '^(git@[\w.\-]+:[\w.\-/]+|ssh://git@[\w.\-]+(:\d+)?/[\w.\-/]+|https://[\w.\-]+/[\w.\-/]+)$') { throw "Endereco do repositorio remoto invalido. Exemplo: git@github.com:usuario/repo.git" }
+        $gBranch = $ui.GitBranch.Text.Trim(); if (-not $gBranch) { $gBranch = 'main' }; if ($gBranch -notmatch '^[\w./\-]{1,60}$') { throw "Nome de branch invalido." }
+        $gRepo = $ui.RepoPath.Text.Trim(); if ($gRepo -and -not (Test-Path -LiteralPath $gRepo -PathType Container)) { throw "A pasta local do repositorio nao existe: $gRepo" }
+        $gKey = $ui.GitKey.Text.Trim(); if ($gKey -and -not (Test-Path -LiteralPath $gKey -PathType Leaf)) { throw "O arquivo da chave SSH nao existe: $gKey" }
+        $gMail = $ui.GitMail.Text.Trim(); if ($gMail -and $gMail -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { throw "E-mail do autor invalido." }
+        $w.SharedBaseUrl = $gRead.TrimEnd('/'); $w.GitRemoteUrl = $gRemote; $w.GitBranch = $gBranch; $w.RepoPath = $gRepo
+        $w.GitSshKeyPath = $gKey; $w.GitAuthorName = (($ui.GitName.Text -replace '[\x00-\x1F]', '').Trim()); $w.GitAuthorEmail = $gMail
         foreach ($evt in @('Open', 'Start', 'Success', 'Error')) { $w["Sound$evt"] = Get-AZCfgSoundSpec $evt }
         # Iniciar com o Windows
         $want = $ui.StartupCheck.Checked
@@ -7005,6 +7620,39 @@ function Show-AZConfigurator {
     $gLay.Controls.AddRange(@($ui.LayoutCombo, $ui.LayoutDesc, $ui.TopCheck))
     $scroll.Controls.Add($gLay)
 
+    # ---------------- Grupo: Repositorio Git (configuracao compartilhada) ----------------
+    function New-CfgText($x, $y, $w) { $t = New-Object System.Windows.Forms.TextBox; $t.Location = New-Object System.Drawing.Point($x, $y); $t.Width = $w; return $t }
+    $gGit = New-Object System.Windows.Forms.GroupBox; $gGit.Text = "Repositorio Git (configuracao compartilhada)"; $gGit.Location = New-Object System.Drawing.Point(10, 762); $gGit.Size = New-Object System.Drawing.Size(590, 290)
+    $gGit.Controls.Add((New-CfgLabel "Leitura (https):" 15 25 130));          $ui.GitRead   = New-CfgText 150 25 420
+    $gGit.Controls.Add((New-CfgLabel "Repositorio remoto:" 15 55 130));       $ui.GitRemote = New-CfgText 150 55 420
+    $gGit.Controls.Add((New-CfgLabel "Branch:" 15 85 130));                   $ui.GitBranch = New-CfgText 150 85 120
+    $gGit.Controls.Add((New-CfgLabel "Pasta local do repo:" 15 115 130));     $ui.RepoPath  = New-CfgText 150 115 330
+    $gGit.Controls.Add((New-CfgLabel "Chave SSH (arquivo):" 15 145 130));     $ui.GitKey    = New-CfgText 150 145 330
+    $gGit.Controls.Add((New-CfgLabel "Autor (nome / e-mail):" 15 175 130));   $ui.GitName   = New-CfgText 150 175 200; $ui.GitMail = New-CfgText 360 175 210
+    $btnRepoBrowse = New-CfgButton "Procurar..." 490 113 80; $btnKeyBrowse = New-CfgButton "Procurar..." 490 143 80
+    $btnGitTest = New-CfgButton "Testar conexao com o git" 15 210 190
+    $ui.GitResult = New-CfgLabel "" 215 210 360
+    $ui.GitInfo = New-CfgLabel "Leitura: de onde todos baixam a configuracao (vazio = padrao). Remoto/chave/branch/autor: usados ao PUBLICAR (admin). Salva-se apenas o CAMINHO da chave, nunca o conteudo; chave com senha exige agente SSH. Senhas e tokens nao sao guardados." 15 240 560
+    $ui.GitInfo.Height = 44; $ui.GitInfo.TextAlign = "TopLeft"
+    $btnRepoBrowse.Add_Click({
+        $fb = New-Object System.Windows.Forms.FolderBrowserDialog; $fb.Description = "Pasta local do repositorio (a que contem .git)"
+        if ($fb.ShowDialog($script:cfgUi.Dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $script:cfgUi.RepoPath.Text = $fb.SelectedPath }
+    })
+    $btnKeyBrowse.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog; $ofd.Title = "Arquivo da chave SSH privada"; $ofd.InitialDirectory = Join-Path $env:USERPROFILE ".ssh"; $ofd.Filter = "Todos os arquivos (*.*)|*.*"
+        if ($ofd.ShowDialog($script:cfgUi.Dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $script:cfgUi.GitKey.Text = $ofd.FileName }
+    })
+    $btnGitTest.Add_Click({
+        $u = $script:cfgUi
+        $u.GitResult.ForeColor = $script:themeColors.Foreground; $u.GitResult.Text = "Testando (ate 30 s)..."
+        $u.Dialog.Cursor = [System.Windows.Forms.Cursors]::WaitCursor; [System.Windows.Forms.Application]::DoEvents()
+        try { $r = Test-AZGitConnection -Url $u.GitRemote.Text.Trim() -Branch $u.GitBranch.Text.Trim() -KeyPath $u.GitKey.Text.Trim() }
+        finally { $u.Dialog.Cursor = [System.Windows.Forms.Cursors]::Default }
+        $u.GitResult.Text = $r.Message
+        $u.GitResult.ForeColor = if ($r.Ok) { Get-AZSemanticColor 'Ok' } else { Get-AZSemanticColor 'Bad' }
+    })
+    $gGit.Controls.AddRange(@($ui.GitRead, $ui.GitRemote, $ui.GitBranch, $ui.RepoPath, $ui.GitKey, $ui.GitName, $ui.GitMail, $btnRepoBrowse, $btnKeyBrowse, $btnGitTest, $ui.GitResult, $ui.GitInfo))
+    $scroll.Controls.Add($gGit)
     # ---------------- Botoes inferiores ----------------
     $btnSave = New-CfgButton "Salvar e Aplicar" 10 8 150
     $btnReset = New-CfgButton "Restaurar Padrao" 168 8 150
@@ -7015,6 +7663,7 @@ function Show-AZConfigurator {
         foreach ($k in $d.Keys) { $script:cfgWork[$k] = $d[$k] }
         $script:cfgWork.CustomApps = $script:settings.CustomApps   # "Restaurar Padrao" nao apaga os softwares personalizados
         $script:cfgWork.RepoPath = $script:settings.RepoPath
+        $script:cfgWork.ActionTemplates = $script:settings.ActionTemplates   # "Restaurar Padrao" nao apaga seus templates
         Load-AZCfgUi
     })
     $btnClose.Add_Click({ $script:cfgUi.Dialog.Close() })
@@ -7043,6 +7692,8 @@ $form.Add_Shown({
     $form.Activate()
     Update-AZAccessUi
     Show-AZGreeting      # "Ola, <nome>" na barra de titulo e no log
+    Update-Status "$($script:appVersionInfo) || CDW"
+    try { $toolTipAccess.SetToolTip($titleLabel, $script:appVersionInfo) } catch { }
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
     
     # Logo e favicon (personalizados no Configurador, ou o logo padrao online)

@@ -38,6 +38,8 @@ function Get-AZDefaultSettings {
         GitAuthorName = ""
         GitAuthorEmail = ""
         ActionTemplates = @()                                  # templates de acao do usuario (aba Home)
+        HomeIcons = @{}                                        # icone (emoji) escolhido por item da Home ("tpl|Nome" / "quick|Titulo")
+        HomeHidden = @()                                       # itens da Home que o usuario escondeu ("tpl|Nome" / "quick|Titulo")
         CustomApps = @()
     }
 }
@@ -81,10 +83,17 @@ function Load-AZSettings {
         $nm = ("$($h.Name)" -replace '[\x00-\x1F]', '').Trim()
         $tk = @(@($h.Tasks) | Where-Object { "$_" -match '^[a-z]+\|.{1,200}$' } | ForEach-Object { "$_" } | Select-Object -First 80)
         if ($nm.Length -ge 2 -and $nm.Length -le 40 -and $tk.Count -gt 0) {
-            $tpls.Add(@{ Name = $nm; Description = (("$($h.Description)" -replace '[\x00-\x1F]', '').Trim()); Tasks = $tk })
+            $ic = "$($h.Icon)"; if ($ic.Length -gt 8 -or $ic -match '[\x00-\x1F]') { $ic = '' }
+            $tpls.Add(@{ Name = $nm; Description = (("$($h.Description)" -replace '[\x00-\x1F]', '').Trim()); Icon = $ic; Tasks = $tk })
         }
     }
     $s.ActionTemplates = $tpls.ToArray()
+    $hi = @{}
+    $rawIcons = $s.HomeIcons
+    $pairs = if ($rawIcons -is [System.Collections.IDictionary]) { $rawIcons.Keys | ForEach-Object { @{ N = "$_"; V = $rawIcons[$_] } } } elseif ($rawIcons) { $rawIcons.PSObject.Properties | ForEach-Object { @{ N = $_.Name; V = $_.Value } } } else { @() }
+    foreach ($pr in $pairs) { $v = "$($pr.V)"; if ($pr.N -match '^(tpl|quick)\|.{1,60}$' -and $v.Length -ge 1 -and $v.Length -le 8 -and $v -notmatch '[\x00-\x1F]') { $hi[$pr.N] = $v } }
+    $s.HomeIcons = $hi
+    $s.HomeHidden = @(@($s.HomeHidden) | Where-Object { "$_" -match '^(tpl|quick)\|.{1,60}$' } | ForEach-Object { "$_" } | Select-Object -First 200)
     if (-not $script:layoutModels.Contains("$($s.Layout)")) { $s.Layout = "Classico" }
     # Valida cores (hex #RRGGBB); valor invalido volta ao padrao
     $def = Get-AZDefaultSettings
@@ -298,6 +307,7 @@ function Apply-AZTheme {
     try { Apply-DarkTheme -Control $form } finally { $form.ResumeLayout($true) }
     Set-AZTabIcons
     Set-AZTreeRunIcons
+    try { Build-AZHome } catch { }   # recolore os icones da Home
     # Cores de status (instalado/atualizacao) dependem do tema: reaplica nas listas ja carregadas
     try {
         $warn = Get-AZSemanticColor 'Warn'

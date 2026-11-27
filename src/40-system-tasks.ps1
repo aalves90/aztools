@@ -630,10 +630,28 @@ function Add-TeamsBackgroundImage {
     } finally { $src.Dispose(); $ms.Dispose() }
 }
 
-function Configure-Teams-Backgrounds {
-    Show-LoadingOverlay -Message "Fechando o Teams e preparando..."
-    Stop-Process-AndWait -processName "msteams"; Stop-Process-AndWait -processName "ms-teams"; Stop-Process-AndWait -processName "Teams"
+function Start-AZTeamsApp {
+    # Reabre o Teams pelo shell do usuario (explorer): o Teams NAO deve rodar elevado como o AZTools.
+    param([bool]$New, [bool]$Classic)
+    try {
+        if ($New) {
+            $id = $null
+            try { $id = (Get-StartApps -ErrorAction Stop | Where-Object { $_.AppID -like 'MSTeams_*!*' } | Select-Object -First 1).AppID } catch { }
+            if (-not $id) { $pkg = Get-AppxPackage -Name "MSTeams" -ErrorAction SilentlyContinue | Select-Object -First 1; if ($pkg) { $id = "$($pkg.PackageFamilyName)!MSTeams" } }
+            if ($id) { Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList "shell:AppsFolder\$id"; Update-Status "--> Teams (novo) reaberto." }
+            else { Update-Status "AVISO: nao encontrei o atalho do Teams novo para reabrir; abra-o manualmente." }
+        }
+        if ($Classic) {
+            $exe = Join-Path $env:LOCALAPPDATA "Microsoft\Teams\current\Teams.exe"
+            if (Test-Path -LiteralPath $exe) { Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList "`"$exe`""; Update-Status "--> Teams (classico) reaberto." }
+            else { Update-Status "AVISO: Teams classico nao encontrado para reabrir; abra-o manualmente." }
+        }
+    } catch { Update-Status "AVISO: nao foi possivel reabrir o Teams automaticamente: $($_.Exception.Message). Abra-o manualmente." }
+}
 
+function Configure-Teams-Backgrounds {
+    Show-LoadingOverlay -Message "Preparando..."
+    $closedTeams = $false; $ranNew = $false; $ranClassic = $false; $reopened = $false
     # --- Pastas de destino (Teams novo e/ou classico) ---
     $targets = New-Object System.Collections.Generic.List[string]
     $newPkg = Get-AppxPackage -Name "MSTeams" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -707,6 +725,17 @@ function Configure-Teams-Backgrounds {
         foreach ($s in $script:teamsStreams) { try { $s.Dispose() } catch {} }
         if ($res -ne [System.Windows.Forms.DialogResult]::OK -or $selected.Count -eq 0) { return "CANCELADO" }
 
+        # --- Fechar o Teams SO se estiver aberto (e obrigatorio para ele recarregar os fundos); sera reaberto no final ---
+        $ranNew = [bool](Get-Process -Name ms-teams, msteams -ErrorAction SilentlyContinue)
+        $ranClassic = [bool](Get-Process -Name Teams -ErrorAction SilentlyContinue)
+        if ($ranNew -or $ranClassic) {
+            Show-LoadingOverlay -Message "Fechando o Teams (ele sera reaberto ao final)..."
+            Update-Status "Fechando o Teams para aplicar os fundos; ele sera reaberto automaticamente..."
+            $closedTeams = $true
+            Stop-Process-AndWait -processName "msteams"; Stop-Process-AndWait -processName "ms-teams"; Stop-Process-AndWait -processName "Teams"
+            Hide-LoadingOverlay
+        }
+
         # --- Instalacao ---
         foreach ($tg in $targets) { New-Item -Path $tg -ItemType Directory -Force | Out-Null }
         Show-LoadingOverlay -Message "Instalando fundos no Teams..."
@@ -725,14 +754,19 @@ function Configure-Teams-Backgrounds {
             } catch { $failed.Add($s.Name); Update-Status "ERRO: falha ao instalar '$($s.Name)': $($_.Exception.Message.Trim())" }
         }
         Hide-LoadingOverlay
+        if ($closedTeams) { Start-AZTeamsApp -New $ranNew -Classic $ranClassic; $closedTeams = $false; $reopened = $true }
         $resumo = "Fundos do Teams: $okCount de $($selected.Count) instalado(s) e verificado(s) em:`n" + (($targets | ForEach-Object { "- $_" }) -join "`n")
         if ($failed.Count -gt 0) { $resumo += "`n`nFalharam: $($failed -join ', ')" }
-        if ($okCount -gt 0) { $resumo += "`n`nAbra o Teams > Efeitos de fundo: as imagens aparecem entre as personalizadas." }
+        if ($reopened) { $resumo += "`n`nO Teams foi fechado e reaberto automaticamente." }
+        if ($okCount -gt 0) { $resumo += "`n`nNo Teams: Efeitos de fundo > as imagens aparecem entre as personalizadas." }
         Update-Status ($resumo -replace "`n", " | ")
         [System.Windows.Forms.MessageBox]::Show($form, $resumo, "Fundos do Teams", "OK", $(if ($okCount -gt 0) { "Information" } else { "Error" })) | Out-Null
-        if ($okCount -eq 0) { throw "Nenhuma imagem foi instalada." }    } finally {
+        if ($okCount -eq 0) { throw "Nenhuma imagem foi instalada." }
+    } finally {
         Hide-LoadingOverlay
         Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        # Se fechamos o Teams e algo deu errado no meio, ele volta a abrir de qualquer forma
+        if ($closedTeams) { Start-AZTeamsApp -New $ranNew -Classic $ranClassic }
     }
 }
 

@@ -31,6 +31,83 @@ $script:azQuickButtons = @(
     @{ Title = 'Atualizar o Windows';    Desc = 'Todas as atualizacoes'; Key = 'system|Forcar Todas as Atualizacoes do Windows (Vai pedir para reiniciar)' }
 )
 
+# --- Icones (emoji) dos itens da Home ---
+# Padroes por item (codepoints, para manter o fonte em ASCII). O usuario pode trocar o icone de qualquer item.
+$script:azDefaultIcons = @{
+    'tpl|Limpeza rapida' = 0x1F9F9; 'tpl|Limpeza completa' = 0x1F9FC; 'tpl|Instalacao basica' = 0x1F4E6; 'tpl|Windows em dia' = 0x1FA9F
+    'tpl|Diagnostico' = 0x1FA7A; 'tpl|Rede e Windows lento' = 0x1F310
+    'quick|Chocolatey' = 0x1F36B; 'quick|DirectX' = 0x1F3AE; 'quick|Visual C++ Runtimes' = 0x1F527; 'quick|.NET Framework' = 0x1F9E9
+    'quick|Atualizar apps' = 0x1F504; 'quick|Resumo do sistema' = 0x1F4BB; 'quick|Integracao AD / Entra' = 0x1F510; 'quick|Atualizar o Windows' = 0x1F680
+}
+$script:azEmojiPalette = @(0x1F9F9, 0x1F9FC, 0x1F4E6, 0x1FA9F, 0x1FA7A, 0x1F310, 0x1F36B, 0x1F3AE, 0x1F527, 0x1F9E9, 0x1F504, 0x1F4BB, 0x1F510, 0x1F680, 0x2699, 0x1F6E0,
+                          0x1F9F0, 0x1F6E1, 0x1F4E5, 0x1F9EA, 0x1F5A8, 0x1F4F6, 0x2601, 0x1F3E2, 0x1F50D, 0x1F4CB, 0x2B50, 0x26A1, 0x1F5D1, 0x1F4BE, 0x1F50C, 0x1F4CA,
+                          0x1F4C1, 0x1F4F7, 0x1F4DE, 0x1F4E7, 0x1F512, 0x1F511, 0x1F527, 0x2705)
+
+function ConvertFrom-AZCodePoint([int]$cp) { return [char]::ConvertFromUtf32($cp) }
+
+function Get-AZHomeIcon([string]$Id, [string]$TemplateIcon = "") {
+    # Ordem: icone escolhido pelo usuario para o item > icone do template > padrao do item > generico
+    $ov = $null; if ($script:settings.HomeIcons -is [System.Collections.IDictionary]) { $ov = $script:settings.HomeIcons[$Id] }
+    if ($ov) { return "$ov" }
+    if ($TemplateIcon) { return $TemplateIcon }
+    if ($script:azDefaultIcons.ContainsKey($Id)) { return (ConvertFrom-AZCodePoint $script:azDefaultIcons[$Id]) }
+    return (ConvertFrom-AZCodePoint 0x25B6)
+}
+
+function New-AZEmojiBitmap([string]$Emoji, [int]$Size = 30) {
+    # Desenha o emoji (glifo da fonte Segoe UI Emoji) em um bitmap transparente, na cor do texto dos botoes
+    $bmp = New-Object System.Drawing.Bitmap($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+        $font = New-Object System.Drawing.Font("Segoe UI Emoji", [single]($Size * 0.62), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        $brush = New-Object System.Drawing.SolidBrush($script:themeColors.ForegroundButton)
+        $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+        $g.DrawString($Emoji, $font, $brush, (New-Object System.Drawing.RectangleF(0, 0, $Size, $Size)), $sf)
+        $font.Dispose(); $brush.Dispose(); $sf.Dispose()
+    } finally { $g.Dispose() }
+    return $bmp
+}
+
+function Show-AZIconPicker {
+    # Escolha de emoji: grade de sugestoes + campo livre (Win + . abre o seletor de emojis do Windows).
+    # Retorna o emoji escolhido, '' para "usar o padrao", ou $null se cancelado.
+    param([string]$Current = "", [string]$Title = "Escolher icone")
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = $Title; $dlg.Size = New-Object System.Drawing.Size(420, 400)
+    $dlg.StartPosition = "CenterParent"; $dlg.FormBorderStyle = "FixedDialog"; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false; $dlg.TopMost = $true
+    $ui = @{ Dialog = $dlg; Result = $null }; $script:iconUi = $ui
+    $dlg.Controls.Add((New-AZUiLabel "Icone (emoji):" 15 15 100))
+    $ui.Text = New-Object System.Windows.Forms.TextBox
+    $ui.Text.Location = New-Object System.Drawing.Point(120, 14); $ui.Text.Width = 70; $ui.Text.MaxLength = 8
+    $ui.Text.Font = New-Object System.Drawing.Font("Segoe UI Emoji", 14); $ui.Text.Text = $Current
+    $dlg.Controls.Add($ui.Text)
+    $dlg.Controls.Add((New-AZUiLabel "Digite/cole um emoji (Win + . abre o seletor do Windows) ou clique em uma sugestao:" 15 52 380))
+    $dlg.Controls[$dlg.Controls.Count - 1].Height = 38; $dlg.Controls[$dlg.Controls.Count - 1].TextAlign = "TopLeft"
+    $x0 = 15; $y0 = 95; $i = 0
+    foreach ($cp in $script:azEmojiPalette) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Size = New-Object System.Drawing.Size(42, 38); $b.Location = New-Object System.Drawing.Point(($x0 + ($i % 8) * 47), ($y0 + [math]::Floor($i / 8) * 43))
+        $b.Font = New-Object System.Drawing.Font("Segoe UI Emoji", 14); $b.Text = (ConvertFrom-AZCodePoint $cp); $b.Padding = New-Object System.Windows.Forms.Padding(0)
+        $b.Add_Click({ $script:iconUi.Text.Text = $this.Text })
+        $dlg.Controls.Add($b); $i++
+    }
+    $bOk = New-AZUiButton "OK" 100 320 90; $bDef = New-AZUiButton "Usar padrao" 200 320 110; $bCancel = New-AZUiButton "Cancelar" 320 320 80
+    $bOk.Add_Click({
+        $u = $script:iconUi; $t = ($u.Text.Text -replace '[\x00-\x1F]', '').Trim()
+        if ($t.Length -eq 0) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Escolha ou digite um emoji (ou use 'Usar padrao').", "Icone", "OK", "Information") | Out-Null; return }
+        $u.Result = $t; $u.Dialog.Close()
+    })
+    $bDef.Add_Click({ $script:iconUi.Result = ""; $script:iconUi.Dialog.Close() })
+    $bCancel.Add_Click({ $script:iconUi.Dialog.Close() })
+    $dlg.Controls.AddRange(@($bOk, $bDef, $bCancel))
+    Apply-DarkTheme -Control $dlg
+    [void]$dlg.ShowDialog($form)
+    $r = $ui.Result
+    $dlg.Dispose()
+    return $r
+}
+
 function Get-AZTaskCatalog {
     # Todas as tarefas disponiveis nas abas, em ordem: [{Key; Group; GroupLabel; Name; Definition}]
     $list = New-Object System.Collections.Generic.List[object]
@@ -56,7 +133,7 @@ function Get-AZAllTemplates {
     $all = New-Object System.Collections.Generic.List[object]
     foreach ($b in $script:azBuiltinTemplates) { $all.Add(@{ Name = $b.Name; Description = $b.Description; Tasks = @($b.Tasks); Builtin = $true }) }
     foreach ($t in @($script:settings.ActionTemplates)) {
-        if ($t -and $t.Name) { $all.Add(@{ Name = "$($t.Name)"; Description = "$($t.Description)"; Tasks = @($t.Tasks); Builtin = $false }) }
+        if ($t -and $t.Name) { $all.Add(@{ Name = "$($t.Name)"; Description = "$($t.Description)"; Icon = "$($t.Icon)"; Tasks = @($t.Tasks); Builtin = $false }) }
     }
     return $all.ToArray()
 }
@@ -87,10 +164,11 @@ function Invoke-AZTemplate($Template) {
     Start-Execution -CustomTasks $r.Tasks
 }
 
-function New-AZHomeButton($Title, $Desc, $Tag, [int]$W = 300, [int]$H = 84) {
+function New-AZHomeButton($Title, $Desc, $Tag, [int]$W = 300, [int]$H = 84, [string]$Icon = "") {
     $b = New-Object System.Windows.Forms.Button
     $b.Size = New-Object System.Drawing.Size($W, $H); $b.Margin = New-Object System.Windows.Forms.Padding(6)
-    $b.Text = "$Title`r`n$Desc"; $b.TextAlign = 'MiddleLeft'; $b.Padding = New-Object System.Windows.Forms.Padding(10, 0, 6, 0)
+    $b.Text = "$Title`r`n$Desc"; $b.TextAlign = 'MiddleLeft'; $b.Padding = New-Object System.Windows.Forms.Padding(8, 0, 6, 0)
+    if ($Icon) { $b.Image = New-AZEmojiBitmap $Icon 34; $b.ImageAlign = 'MiddleLeft'; $b.TextImageRelation = 'ImageBeforeText' }
     $b.Font = New-Object System.Drawing.Font("Segoe UI", 9)
     $b.Tag = $Tag
     return $b
@@ -99,40 +177,60 @@ function New-AZHomeButton($Title, $Desc, $Tag, [int]$W = 300, [int]$H = 84) {
 function Build-AZHome {
     $p = $script:homePanel
     if (-not $p) { return }
+    if (-not $script:homeResizeHooked) {
+        $script:homeResizeHooked = $true
+        # cabecalhos ocupam a largura toda (acompanham o redimensionamento da janela)
+        $p.Add_SizeChanged({
+            $w = [math]::Max(300, $script:homePanel.ClientSize.Width - 32)
+            foreach ($c in $script:homePanel.Controls) { if ($c.Tag -eq "AZHeader") { $c.Width = $w } }
+        })
+    }
     $p.SuspendLayout()
     try {
-        foreach ($c in @($p.Controls)) { $p.Controls.Remove($c); $c.Dispose() }
+        foreach ($c in @($p.Controls)) { $p.Controls.Remove($c); if ($c -is [System.Windows.Forms.Button] -and $c.Image) { $c.Image.Dispose() }; $c.Dispose() }
         $addHeader = {
             param($text)
             $l = New-Object System.Windows.Forms.Label
-            $l.Text = $text; $l.AutoSize = $false; $l.Width = [math]::Max(600, $p.ClientSize.Width - 40); $l.Height = 30
+            $l.Text = $text; $l.AutoSize = $false; $l.Tag = "AZHeader"; $l.Width = [math]::Max(300, $p.ClientSize.Width - 32); $l.Height = 30
             $l.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
             $l.Margin = New-Object System.Windows.Forms.Padding(6, 10, 6, 2); $l.TextAlign = 'BottomLeft'
-            $p.Controls.Add($l); $p.SetFlowBreak($l, $true)
+            $p.Controls.Add($l)   # largura total: forca a quebra de linha sem SetFlowBreak (que deixava um vao grande)
         }
         & $addHeader "Templates de acao  (um clique executa a lista de tarefas)"
+        $hidden = @($script:settings.HomeHidden)
+        $anyShown = $false
         foreach ($t in (Get-AZAllTemplates)) {
+            if ($hidden -contains "tpl|$($t.Name)") { continue }
+            $anyShown = $true
             $title = if ($t.Builtin) { $t.Name } else { "$($t.Name)  (meu)" }
-            $b = New-AZHomeButton $title $t.Description $t
+            $b = New-AZHomeButton $title $t.Description $t 300 84 (Get-AZHomeIcon "tpl|$($t.Name)" $t.Icon)
             $b.Add_Click({ Invoke-AZTemplate $this.Tag })
             $p.Controls.Add($b)
         }
-        $p.SetFlowBreak($p.Controls[$p.Controls.Count - 1], $true)
 
-        & $addHeader "Instalar / ajustar agora"
-        foreach ($q in $script:azQuickButtons) {
-            $b = New-AZHomeButton $q.Title $q.Desc @{ Name = $q.Title; Description = $q.Desc; Tasks = @($q.Key); Builtin = $true } 220 74
+        $quickShown = @($script:azQuickButtons | Where-Object { $hidden -notcontains "quick|$($_.Title)" })
+        if ($quickShown.Count -gt 0) { & $addHeader "Instalar / ajustar agora" }
+        foreach ($q in $quickShown) {
+            $anyShown = $true
+            $b = New-AZHomeButton $q.Title $q.Desc @{ Name = $q.Title; Description = $q.Desc; Tasks = @($q.Key); Builtin = $true } 220 74 (Get-AZHomeIcon "quick|$($q.Title)")
             $b.Add_Click({ Invoke-AZTemplate $this.Tag })
             $p.Controls.Add($b)
         }
-        $p.SetFlowBreak($p.Controls[$p.Controls.Count - 1], $true)
 
         & $addHeader "Configurar"
-        $bMgr = New-AZHomeButton "Configurar templates..." "Criar, editar, duplicar e excluir seus templates" $null 300 74
+        if (-not $anyShown) {
+            $info = New-Object System.Windows.Forms.Label
+            $info.Text = "Todos os itens da Home estao escondidos. Use 'Personalizar Home...' para escolher o que mostrar."
+            $info.AutoSize = $false; $info.Tag = "AZHeader"; $info.Height = 24; $info.Width = [math]::Max(300, $p.ClientSize.Width - 32); $info.Margin = New-Object System.Windows.Forms.Padding(6)
+            $p.Controls.Add($info)
+        }
+        $bMgr = New-AZHomeButton "Configurar templates..." "Criar, editar, duplicar e excluir seus templates" $null 300 74 (ConvertFrom-AZCodePoint 0x1F6E0)
         $bMgr.Add_Click({ Show-AZTemplateManager })
-        $bNew = New-AZHomeButton "Novo template..." "Escolha as tarefas e salve com um nome" $null 300 74
+        $bHome = New-AZHomeButton "Personalizar Home..." "Escolha o que aparece aqui e troque os icones" $null 300 74 (ConvertFrom-AZCodePoint 0x1F39B)
+        $bHome.Add_Click({ Show-AZHomeCustomizer })
+        $bNew = New-AZHomeButton "Novo template..." "Escolha as tarefas, o icone e salve com um nome" $null 300 74 (ConvertFrom-AZCodePoint 0x2795)
         $bNew.Add_Click({ if (Show-AZTemplateEditor $null) { Build-AZHome } })
-        $p.Controls.AddRange(@($bMgr, $bNew))
+        $p.Controls.AddRange(@($bHome, $bMgr, $bNew))
     } finally { $p.ResumeLayout($true) }
     Apply-DarkTheme -Control $p
 }
@@ -157,10 +255,16 @@ function Show-AZTemplateEditor($Template) {
     $dlg.Controls.Add((New-AZUiLabel "Descricao:" 15 48 80))
     $ui.Desc = New-Object System.Windows.Forms.TextBox; $ui.Desc.Location = New-Object System.Drawing.Point(100, 48); $ui.Desc.Width = 540; $ui.Desc.MaxLength = 120
     $dlg.Controls.Add($ui.Desc)
-    $dlg.Controls.Add((New-AZUiLabel "Marque as tarefas (executam na ordem da lista; use Subir/Descer):" 15 82 640))
+    $dlg.Controls.Add((New-AZUiLabel "Icone (emoji):" 15 81 90))
+    $ui.Icon = New-Object System.Windows.Forms.TextBox; $ui.Icon.Location = New-Object System.Drawing.Point(100, 80); $ui.Icon.Width = 60; $ui.Icon.MaxLength = 8
+    $ui.Icon.Font = New-Object System.Drawing.Font("Segoe UI Emoji", 12); $ui.Icon.Text = $(if ($isNew) { (ConvertFrom-AZCodePoint 0x1F4CC) } else { "$($Template.Icon)" })
+    $bPick = New-AZUiButton "Escolher..." 170 80 110
+    $bPick.Add_Click({ $r = Show-AZIconPicker $script:tplUi.Icon.Text "Icone do template"; if ($null -ne $r) { $script:tplUi.Icon.Text = $r } })
+    $dlg.Controls.AddRange(@($ui.Icon, $bPick))
+    $dlg.Controls.Add((New-AZUiLabel "Marque as tarefas (executam na ordem da lista; use Subir/Descer):" 15 116 640))
 
     $ui.List = New-Object System.Windows.Forms.CheckedListBox
-    $ui.List.Location = New-Object System.Drawing.Point(15, 108); $ui.List.Size = New-Object System.Drawing.Size(540, 400); $ui.List.CheckOnClick = $true
+    $ui.List.Location = New-Object System.Drawing.Point(15, 142); $ui.List.Size = New-Object System.Drawing.Size(540, 366); $ui.List.CheckOnClick = $true
     $ui.Keys = New-Object System.Collections.ArrayList
     $catalog = @(Get-AZTaskCatalog)
     $byKey = @{}; foreach ($c in $catalog) { $byKey[$c.Key] = $c }
@@ -170,7 +274,7 @@ function Show-AZTemplateEditor($Template) {
     foreach ($c in $catalog) { if ($chosenKeys -notcontains $c.Key) { $ordered.Add(@{ Item = $c; Checked = $false }) } }
     foreach ($o in $ordered) { [void]$ui.List.Items.Add("[$($o.Item.GroupLabel)] $($o.Item.Name)", $o.Checked); [void]$ui.Keys.Add($o.Item.Key) }
     $dlg.Controls.Add($ui.List)
-    $bUp = New-AZUiButton "Subir" 565 108 85; $bDown = New-AZUiButton "Descer" 565 142 85
+    $bUp = New-AZUiButton "Subir" 565 142 85; $bDown = New-AZUiButton "Descer" 565 176 85
     $move = {
         param([int]$delta)
         $u = $script:tplUi; $i = $u.List.SelectedIndex; $j = $i + $delta
@@ -196,7 +300,8 @@ function Show-AZTemplateEditor($Template) {
         $keys = @(); for ($i = 0; $i -lt $u.List.Items.Count; $i++) { if ($u.List.GetItemChecked($i)) { $keys += "$($u.Keys[$i])" } }
         if ($keys.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Marque pelo menos uma tarefa.", "Template", "OK", "Warning") | Out-Null; return }
         $others = @($script:settings.ActionTemplates | Where-Object { $_ -and $_.Name -ine $u.OldName })
-        $mine = @{ Name = $name; Description = $desc; Tasks = $keys }
+        $icon = ($u.Icon.Text -replace '[\x00-\x1F]', '').Trim()
+        $mine = @{ Name = $name; Description = $desc; Icon = $icon; Tasks = $keys }
         # na edicao, o template volta para a mesma posicao
         $all = @(); $placed = $false
         foreach ($t in @($script:settings.ActionTemplates)) { if ($t -and $t.Name -ieq $u.OldName -and $u.OldName) { $all += $mine; $placed = $true } elseif ($t) { $all += $t } }
@@ -244,7 +349,7 @@ function Show-AZTemplateManager {
         $t = $u.All[$i]
         $base = "$($t.Name) (copia)"; $n = $base; $k = 2
         while (@(Get-AZAllTemplates | Where-Object { $_.Name -ieq $n }).Count -gt 0) { $n = "$base $k"; $k++ }
-        $copy = @{ Name = $n; Description = "$($t.Description)"; Tasks = @($t.Tasks) }
+        $copy = @{ Name = $n; Description = "$($t.Description)"; Icon = "$($t.Icon)"; Tasks = @($t.Tasks) }
         if (Save-AZTemplates (@($script:settings.ActionTemplates | Where-Object { $_ }) + $copy)) { & $script:tplMgrRefresh }
     })
     $bDel.Add_Click({
@@ -256,6 +361,62 @@ function Show-AZTemplateManager {
     })
     $bClose.Add_Click({ $script:tplMgr.Dialog.Close() })
     & $script:tplMgrRefresh
+    Apply-DarkTheme -Control $dlg
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+
+function Show-AZHomeCustomizer {
+    # Escolhe quais templates e botoes aparecem na Home (marcado = aparece)
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Personalizar Home"; $dlg.Size = New-Object System.Drawing.Size(560, 610)
+    $dlg.StartPosition = "CenterParent"; $dlg.FormBorderStyle = "FixedDialog"; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false; $dlg.TopMost = $true
+    $ui = @{ Dialog = $dlg }; $script:homeCustUi = $ui
+    $dlg.Controls.Add((New-AZUiLabel "Marque o que deve aparecer na Home (os desmarcados ficam escondidos; voce pode voltar aqui quando quiser):" 15 12 515))
+    $dlg.Controls[0].Height = 40; $dlg.Controls[0].TextAlign = "TopLeft"
+    $ui.List = New-Object System.Windows.Forms.CheckedListBox
+    $ui.List.Location = New-Object System.Drawing.Point(15, 58); $ui.List.Size = New-Object System.Drawing.Size(515, 400); $ui.List.CheckOnClick = $true
+    $ui.Ids = New-Object System.Collections.ArrayList
+    $hidden = @($script:settings.HomeHidden)
+    $ui.TplIcons = @{}
+    foreach ($t in (Get-AZAllTemplates)) {
+        $id = "tpl|$($t.Name)"; $ui.TplIcons[$id] = "$($t.Icon)"
+        [void]$ui.List.Items.Add("[Template] $(Get-AZHomeIcon $id $t.Icon) $($t.Name)$(if (-not $t.Builtin) { '  (meu)' })", ($hidden -notcontains $id)); [void]$ui.Ids.Add($id)
+    }
+    foreach ($q in $script:azQuickButtons) {
+        $id = "quick|$($q.Title)"
+        [void]$ui.List.Items.Add("[Botao] $(Get-AZHomeIcon $id) $($q.Title) - $($q.Desc)", ($hidden -notcontains $id)); [void]$ui.Ids.Add($id)
+    }
+    $ui.PendingIcons = @{}; foreach ($k in @($script:settings.HomeIcons.Keys)) { $ui.PendingIcons[$k] = $script:settings.HomeIcons[$k] }
+    $bIcon = New-AZUiButton "Alterar icone..." 15 505 140
+    $bIcon.Add_Click({
+        $u = $script:homeCustUi; $i = $u.List.SelectedIndex
+        if ($i -lt 0) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Selecione um item da lista para trocar o icone.", "Home", "OK", "Information") | Out-Null; return }
+        $id = "$($u.Ids[$i])"
+        $cur = if ($u.PendingIcons.ContainsKey($id)) { $u.PendingIcons[$id] } else { Get-AZHomeIcon $id "$($u.TplIcons[$id])" }
+        $r = Show-AZIconPicker $cur "Icone de: $($u.List.Items[$i])"
+        if ($null -eq $r) { return }
+        if ($r -eq "") { [void]$u.PendingIcons.Remove($id) } else { $u.PendingIcons[$id] = $r }
+        $u.List.Items[$i] = ($u.List.Items[$i] -replace '^(\[[^\]]+\]) \S+ ', '$1 ')   # remove emoji antigo do texto
+        $u.List.Items[$i] = ($u.List.Items[$i] -replace '^(\[[^\]]+\]) ', ("`$1 " + $(if ($r -eq "") { Get-AZHomeIcon $id "$($u.TplIcons[$id])" } else { $r }) + " "))
+        $u.List.SetItemChecked($i, $u.List.GetItemChecked($i))
+    })
+    $bAll = New-AZUiButton "Marcar todos" 15 470 120; $bNone = New-AZUiButton "Desmarcar todos" 145 470 130
+    $bOk = New-AZUiButton "Salvar" 330 470 95; $bCancel = New-AZUiButton "Cancelar" 435 470 95
+    $bAll.Add_Click({ $l = $script:homeCustUi.List; for ($i = 0; $i -lt $l.Items.Count; $i++) { $l.SetItemChecked($i, $true) } })
+    $bNone.Add_Click({ $l = $script:homeCustUi.List; for ($i = 0; $i -lt $l.Items.Count; $i++) { $l.SetItemChecked($i, $false) } })
+    $bCancel.Add_Click({ $script:homeCustUi.Dialog.Close() })
+    $bOk.Add_Click({
+        $u = $script:homeCustUi
+        $hide = @(); for ($i = 0; $i -lt $u.List.Items.Count; $i++) { if (-not $u.List.GetItemChecked($i)) { $hide += "$($u.Ids[$i])" } }
+        $prev = $script:settings.HomeHidden; $prevIcons = $script:settings.HomeIcons
+        $script:settings.HomeHidden = $hide; $script:settings.HomeIcons = $u.PendingIcons
+        if (-not (Save-AZSettings)) { $script:settings.HomeHidden = $prev; $script:settings.HomeIcons = $prevIcons; [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Nao foi possivel salvar as configuracoes.", "Home", "OK", "Error") | Out-Null; return }
+        Update-Status "Home personalizada: $($u.List.Items.Count - $hide.Count) item(ns) visivel(is), $($hide.Count) escondido(s)."
+        Build-AZHome
+        $u.Dialog.Close()
+    })
+    $dlg.Controls.AddRange(@($ui.List, $bAll, $bNone, $bIcon, $bOk, $bCancel))
     Apply-DarkTheme -Control $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()

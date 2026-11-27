@@ -873,6 +873,8 @@ function Show-AZConfigurator {
         $script:cfgWork.CustomApps = $script:settings.CustomApps   # "Restaurar Padrao" nao apaga os softwares personalizados
         $script:cfgWork.RepoPath = $script:settings.RepoPath
         $script:cfgWork.ActionTemplates = $script:settings.ActionTemplates   # "Restaurar Padrao" nao apaga seus templates
+        $script:cfgWork.HomeHidden = $script:settings.HomeHidden
+        $script:cfgWork.HomeIcons = $script:settings.HomeIcons
         Load-AZCfgUi
     })
     $btnClose.Add_Click({ $script:cfgUi.Dialog.Close() })

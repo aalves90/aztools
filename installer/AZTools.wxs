@@ -22,7 +22,7 @@
     <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
       <Component Id="AZToolsExe">
         <File Id="AZToolsExeFile" Source="$(ExePath)" KeyPath="yes">
-          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="AZTools || CDW"
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="AZTools - CDW"
                     Description="AZTools || CDW" WorkingDirectory="INSTALLFOLDER" Icon="AZTools.ico" Advertise="no" />
         </File>
       </Component>

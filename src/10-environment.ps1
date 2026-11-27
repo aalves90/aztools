@@ -66,6 +66,30 @@ public class AZWebClient : WebClient {
     }
 }
 
+// Botao da Home: titulo grande em negrito + subtitulo menor logo abaixo (o icone e a cor vem do tema)
+public class AZHomeButton : Button {
+    public string Title = "";
+    public string Subtitle = "";
+    static Font titleFont = new Font("Segoe UI", 11.5f, FontStyle.Bold);
+    static Font subFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);   // Text fica vazio: desenha fundo, borda, hover e o icone
+        int x = (Image != null ? Padding.Left + Image.Width + 14 : Padding.Left + 8);
+        int w = Math.Max(20, Width - x - 10);
+        Color fore = Enabled ? ForeColor : Color.Gray;
+        TextFormatFlags tf = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+        TextFormatFlags sf = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.WordBreak | TextFormatFlags.NoPadding;
+        Size ts = TextRenderer.MeasureText(e.Graphics, Title, titleFont, new Size(w, 1000), tf);
+        int maxSub = Math.Max(10, Height - ts.Height - 16);
+        Size ss = string.IsNullOrEmpty(Subtitle) ? Size.Empty : TextRenderer.MeasureText(e.Graphics, Subtitle, subFont, new Size(w, maxSub), sf);
+        if (ss.Height > maxSub) ss.Height = maxSub;
+        int total = ts.Height + (ss.Height > 0 ? 4 + ss.Height : 0);
+        int top = Math.Max(4, (Height - total) / 2);
+        TextRenderer.DrawText(e.Graphics, Title, titleFont, new Rectangle(x, top, w, ts.Height), fore, tf);
+        if (ss.Height > 0) TextRenderer.DrawText(e.Graphics, Subtitle, subFont, new Rectangle(x, top + ts.Height + 4, w, ss.Height), fore, sf);
+    }
+}
+
 public class AZProgressBar : Control {
     public Color FillColor = Color.FromArgb(109, 0, 239);
     public Color TrackColor = Color.FromArgb(62, 62, 66);

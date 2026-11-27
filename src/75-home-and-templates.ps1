@@ -165,9 +165,14 @@ function Invoke-AZTemplate($Template) {
 }
 
 function New-AZHomeButton($Title, $Desc, $Tag, [int]$W = 300, [int]$H = 84, [string]$Icon = "") {
-    $b = New-Object System.Windows.Forms.Button
+    if ('AZHomeButton' -as [type]) {
+        # titulo grande/negrito + subtitulo menor (desenhado pelo proprio botao)
+        $b = New-Object AZHomeButton; $b.Title = "$Title"; $b.Subtitle = "$Desc"; $b.Text = ""; $b.AccessibleName = "$Title. $Desc"
+    } else {
+        $b = New-Object System.Windows.Forms.Button; $b.Text = "$Title`r`n$Desc"; $b.TextAlign = 'MiddleLeft'
+    }
     $b.Size = New-Object System.Drawing.Size($W, $H); $b.Margin = New-Object System.Windows.Forms.Padding(6)
-    $b.Text = "$Title`r`n$Desc"; $b.TextAlign = 'MiddleLeft'; $b.Padding = New-Object System.Windows.Forms.Padding(8, 0, 6, 0)
+    $b.Padding = New-Object System.Windows.Forms.Padding(8, 0, 6, 0)
     if ($Icon) { $b.Image = New-AZEmojiBitmap $Icon 34; $b.ImageAlign = 'MiddleLeft'; $b.TextImageRelation = 'ImageBeforeText' }
     $b.Font = New-Object System.Drawing.Font("Segoe UI", 9)
     $b.Tag = $Tag
@@ -212,7 +217,7 @@ function Build-AZHome {
         if ($quickShown.Count -gt 0) { & $addHeader "Instalar / ajustar agora" }
         foreach ($q in $quickShown) {
             $anyShown = $true
-            $b = New-AZHomeButton $q.Title $q.Desc @{ Name = $q.Title; Description = $q.Desc; Tasks = @($q.Key); Builtin = $true } 220 74 (Get-AZHomeIcon "quick|$($q.Title)")
+            $b = New-AZHomeButton $q.Title $q.Desc @{ Name = $q.Title; Description = $q.Desc; Tasks = @($q.Key); Builtin = $true } 275 78 (Get-AZHomeIcon "quick|$($q.Title)")
             $b.Add_Click({ Invoke-AZTemplate $this.Tag })
             $p.Controls.Add($b)
         }

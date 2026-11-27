@@ -1,63 +1,101 @@
 # ===================================================================================
-# AZTools - Launcher (Modo: Sempre Online com Cache Buster)
+# AZTools - Launcher (Modo: Sempre Online com Cache Buster + verificacao de integridade)
+# ===================================================================================
+# Fluxo:
+#   1. Eleva o proprio launcher (quando possivel) ANTES de baixar nada.
+#   2. Baixa o script principal para uma pasta de nome aleatorio com ACL restrita
+#      a Administradores/SYSTEM (evita troca do arquivo por processo nao-elevado).
+#   3. Confere o SHA256 contra o arquivo AZTools-main.ps1.sha256 do repositorio.
+#      Se nao bater (ou o hash nao existir), a execucao e abortada.
+#
+# IMPORTANTE: a cada alteracao no AZTools-main.ps1, rode .\Update-Hash.ps1 e
+# faca commit do arquivo AZTools-main.ps1.sha256 junto.
 # ===================================================================================
 
 # --- Bloco de Configuracao ---
 $config = @{
-    CurrentVersion      = "2" # Versão atualizada do Launcher com correções
-    OnlineScriptUrl     = "https://raw.githubusercontent.com/aalves90/aztools/main/AZTools-main.ps1"
-    TempScriptName      = "AZTools-main.ps1"
+    CurrentVersion  = "3"
+    BaseUrl         = "https://raw.githubusercontent.com/aalves90/aztools/main"
+    ScriptName      = "AZTools-main.ps1"
+    HashName        = "AZTools-main.ps1.sha256"
 }
 
-# ===================================================================================
-# INÍCIO DO BLOCO TRY PRINCIPAL
-# ===================================================================================
-try { 
-    $scriptToRun = ""
+# TLS 1.2 (necessario em Windows/PowerShell 5.1 mais antigos)
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
+# --- Elevacao do launcher (antes de baixar) ---
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin -and $PSCommandPath) {
+    try {
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+        exit
+    } catch {
+        Write-Host "Elevacao cancelada pelo usuario." -ForegroundColor Red
+        Read-Host "Pressione ENTER para fechar"
+        exit 1
+    }
+}
+
+$workDir = $null
+try {
     Write-Host "======================================"
     Write-Host " AZTools Launcher v$($config.CurrentVersion) (Modo Online)"
     Write-Host "======================================"
     Write-Host ""
     Write-Host "Baixando a versao mais recente do AZTools..." -ForegroundColor Yellow
 
-    try {
-        $tempScriptPath = Join-Path $env:TEMP $config.TempScriptName
-        $cacheBuster = Get-Random
-        $urlWithBuster = "$($config.OnlineScriptUrl)?v=$cacheBuster"
-        Write-Host "URL de consulta: $urlWithBuster" -ForegroundColor DarkGray
-
-        Invoke-WebRequest -Uri $urlWithBuster -OutFile $tempScriptPath
-        
-        # --- MELHORIA: Desbloqueia o arquivo baixado da internet ---
-        Unblock-File -Path $tempScriptPath
-        # --- FIM DA MELHORIA ---
-        
-        $scriptToRun = $tempScriptPath
-        Write-Host "Script baixado e desbloqueado com sucesso." -ForegroundColor Green
-    } catch {
-        throw "ERRO FATAL: Nao foi possivel baixar o script principal.`nVerifique sua conexao com a internet e se o link esta correto.`nDetalhes: $($_.Exception.Message)"
+    # --- Pasta de trabalho aleatoria e protegida ---
+    $root = if ($isAdmin) { Join-Path $env:ProgramData "AZTools\run" } else { Join-Path $env:TEMP "AZTools" }
+    $workDir = Join-Path $root ([guid]::NewGuid().ToString("N"))
+    New-Item -Path $workDir -ItemType Directory -Force | Out-Null
+    if ($isAdmin) {
+        # Remove heranca e deixa so SYSTEM e Administradores
+        & icacls.exe $workDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
     }
 
+    $cacheBuster = Get-Random
+    $scriptPath = Join-Path $workDir $config.ScriptName
+    $hashPath   = Join-Path $workDir $config.HashName
+
+    try {
+        Invoke-WebRequest -Uri "$($config.BaseUrl)/$($config.ScriptName)?v=$cacheBuster" -OutFile $scriptPath -UseBasicParsing
+        Invoke-WebRequest -Uri "$($config.BaseUrl)/$($config.HashName)?v=$cacheBuster"   -OutFile $hashPath   -UseBasicParsing
+    } catch {
+        throw "ERRO FATAL: Nao foi possivel baixar os arquivos.`nVerifique sua conexao com a internet e se o link esta correto.`nDetalhes: $($_.Exception.Message)"
+    }
+
+    # --- Verificacao de integridade (fail closed) ---
+    $expected = ((Get-Content -Path $hashPath -Raw -ErrorAction Stop) -split '\s+')[0].Trim().ToLower()
+    $actual   = (Get-FileHash -Path $scriptPath -Algorithm SHA256).Hash.ToLower()
+    if ($expected -notmatch '^[0-9a-f]{64}$') { throw "ERRO DE INTEGRIDADE: arquivo de hash invalido. Execucao cancelada." }
+    if ($expected -ne $actual) {
+        throw "ERRO DE INTEGRIDADE: o hash do script baixado nao confere.`nEsperado: $expected`nObtido:   $actual`nExecucao cancelada por seguranca."
+    }
+    Write-Host "Integridade verificada (SHA256 OK)." -ForegroundColor Green
+
+    Unblock-File -Path $scriptPath
     Write-Host ""
     Write-Host "Iniciando AZTools..." -ForegroundColor Magenta
     Start-Sleep -Seconds 1
 
-    if (-not (Test-Path $scriptToRun)) {
-        throw "ERRO CRITICO: O script baixado nao foi encontrado. A execucao foi cancelada."
+    if (-not (Test-Path $scriptPath)) { throw "ERRO CRITICO: O script baixado nao foi encontrado. A execucao foi cancelada." }
+
+    $powershellArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+    if ($isAdmin) {
+        # Ja elevado: executa e aguarda, para podermos limpar a pasta depois
+        Start-Process powershell.exe -ArgumentList $powershellArgs -Wait
+    } else {
+        Start-Process powershell.exe -ArgumentList $powershellArgs -Verb RunAs -Wait
     }
-
-    $powershellArgs = "-ExecutionPolicy Bypass -File `"$scriptToRun`""
-    Write-Host "Executando comando: powershell.exe $powershellArgs" -ForegroundColor DarkGray
-    
-    # --- CORREÇÃO: Removido o espaço extra em "powershell.exe" ---
-    Start-Process powershell.exe -ArgumentList $powershellArgs -Verb RunAs
-
-} 
-# ===================================================================================
-# INÍCIO DO BLOCO FINALLY (A PAUSA DE SEGURANÇA)
-# ===================================================================================
-finally { 
+}
+catch {
+    Write-Host ""
+    Write-Host $_.Exception.Message -ForegroundColor Red
+}
+finally {
+    if ($workDir -and (Test-Path -LiteralPath $workDir)) {
+        Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Write-Host ""
     Write-Host "------------------------------------------------" -ForegroundColor Gray
     Write-Host "O processo foi finalizado. Pressione ENTER para fechar esta janela." -ForegroundColor Gray

@@ -1,4 +1,4 @@
-# ===================================================================================
+﻿# ===================================================================================
 # Automacoes para Windows
 # Criado pensando em facilitar a vida na AZCorp Tech
 # ===================================================================================
@@ -1105,7 +1105,12 @@ function Ensure-ChocolateyIsInstalled {
 function Handle-Hostname {
     $currentHost = $script:hostname
     $newHost = [Microsoft.VisualBasic.Interaction]::InputBox("Valide ou altere o nome da maquina:", "Definir Hostname", $currentHost)
+    if ($newHost) { $newHost = $newHost.Trim() }
     if ($newHost -and $newHost -ne $currentHost) {
+        if ($newHost -notmatch '^(?!\d+$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,13}[A-Za-z0-9])?$') {
+            Update-Status "Hostname invalido: use ate 15 caracteres (letras, numeros e hifen), sem iniciar/terminar com hifen e nao so numeros. Hostname mantido."
+            return
+        }
         Rename-Computer -NewName $newHost -Force
         $script:hostname = $newHost
         $script:rebootRequired = $true
@@ -1125,8 +1130,14 @@ function Activate-Windows {
         Update-Status "Nenhuma chave de produto inserida. Ativacao cancelada."
         return "CANCELADO"
     }
-    Update-Status "... Instalando a chave de produto: $productKey"
-    Start-Process "cscript.exe" -ArgumentList "//B //Nologo C:\Windows\System32\slmgr.vbs /ipk $productKey" -Wait
+    $productKey = $productKey.Trim().ToUpper()
+    if ($productKey -notmatch '^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$') {
+        Update-Status "Chave de produto em formato invalido (esperado XXXXX-XXXXX-XXXXX-XXXXX-XXXXX). Ativacao cancelada."
+        return "CANCELADO"
+    }
+    $maskedKey = "XXXXX-XXXXX-XXXXX-XXXXX-" + $productKey.Substring($productKey.Length - 5)
+    Update-Status "... Instalando a chave de produto: $maskedKey"
+    Start-Process "cscript.exe" -ArgumentList "//B //Nologo `"$env:windir\System32\slmgr.vbs`" /ipk $productKey" -Wait
     Update-Status "... Tentando ativar o Windows online..."
     Start-Process "cscript.exe" -ArgumentList "//B //Nologo C:\Windows\System32\slmgr.vbs /ato" -Wait
     Update-Status "Processo de ativacao finalizado. Verifique o status da ativacao nas configuracoes do Windows."
@@ -1499,27 +1510,33 @@ function Force-WindowsUpdates {
     $process.Start() | Out-Null
 
     # Loop para ler a saida em tempo real
-    while (-not $process.HasExited) {
-        $output = $process.StandardOutput.ReadToEnd()
-        if (-not [string]::IsNullOrWhiteSpace($output)) {
-            $output.Split([Environment]::NewLine) | ForEach-Object { if (-not [string]::IsNullOrWhiteSpace($_)) { Update-Status "Windows Update: $_" } }
+    # Leitura assincrona linha a linha de stdout e stderr (sem deadlock e com progresso em tempo real).
+    $outTask = $process.StandardOutput.ReadLineAsync()
+    $errTask = $process.StandardError.ReadLineAsync()
+    $outOpen = $true; $errOpen = $true
+    while ($outOpen -or $errOpen) {
+        $activity = $false
+        if ($outOpen -and $outTask.IsCompleted) {
+            $line = $outTask.Result
+            if ($null -eq $line) { $outOpen = $false }
+            else {
+                if (-not [string]::IsNullOrWhiteSpace($line)) { Update-Status "Windows Update: $line" }
+                $outTask = $process.StandardOutput.ReadLineAsync()
+            }
+            $activity = $true
         }
-        $errorOutput = $process.StandardError.ReadToEnd()
-        if (-not [string]::IsNullOrWhiteSpace($errorOutput)) {
-            $errorOutput.Split([Environment]::NewLine) | ForEach-Object { if (-not [string]::IsNullOrWhiteSpace($_)) { Update-Status "Windows Update (ERRO): $_" } }
+        if ($errOpen -and $errTask.IsCompleted) {
+            $line = $errTask.Result
+            if ($null -eq $line) { $errOpen = $false }
+            else {
+                if (-not [string]::IsNullOrWhiteSpace($line)) { Update-Status "Windows Update (ERRO): $line" }
+                $errTask = $process.StandardError.ReadLineAsync()
+            }
+            $activity = $true
         }
-        Start-Sleep -Seconds 2
+        if (-not $activity) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200 }
     }
-    
-    # Captura final da saida
-    $output = $process.StandardOutput.ReadToEnd()
-    if (-not [string]::IsNullOrWhiteSpace($output)) {
-        $output.Split([Environment]::NewLine) | ForEach-Object { if (-not [string]::IsNullOrWhiteSpace($_)) { Update-Status "Windows Update: $_" } }
-    }
-    $errorOutput = $process.StandardError.ReadToEnd()
-    if (-not [string]::IsNullOrWhiteSpace($errorOutput)) {
-        $errorOutput.Split([Environment]::NewLine) | ForEach-Object { if (-not [string]::IsNullOrWhiteSpace($_)) { Update-Status "Windows Update (ERRO): $_" } }
-    }
+    $process.WaitForExit()
 
     if ($process.ExitCode -ne 0) {
         throw "O processo do Windows Update finalizou com erros."
@@ -1880,7 +1897,7 @@ function Clean-SelectedFiles {
                 # O DoEvents impede que a janela fique branca/travada
                 [System.Windows.Forms.Application]::DoEvents()
 
-                try { if ($details.PreAction) { & $details.PreAction } } catch {}
+                try { if ($details.PreAction) { & $details.PreAction } } catch { Update-Status " ... AVISO: falha na pre-acao: $($_.Exception.Message)" }
 
                 $paths = if ($details.VerifiedPaths) { $details.VerifiedPaths } else { $details.Path }
                 if ($paths) {
@@ -1893,25 +1910,37 @@ function Clean-SelectedFiles {
                         Update-Status " ... Apagando: $nomeItem"
                         [System.Windows.Forms.Application]::DoEvents() # Mantem a UI viva
 
-                        try {
-                            Remove-Item -Path $targetPath -Recurse -Force -ErrorAction Stop
-                        } catch {
-                            if (Test-Path $targetPath -PathType Container) {
-                                $null = cmd.exe /c "rmdir /s /q `"$targetPath`"" 2>&1
-                                if (Test-Path $targetPath) { $null = cmd.exe /c "del /f /s /q `"$targetPath\*`"" 2>&1 }
-                            } else {
-                                $null = cmd.exe /c "del /f /q `"$targetPath`"" 2>&1
+                        if ($details.Type -eq "FolderContent" -and (Test-Path -LiteralPath $targetPath -PathType Container)) {
+                            # Apaga somente o CONTEUDO: a pasta (e suas ACLs originais) e preservada.
+                            Get-ChildItem -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                                $itemPath = $_.FullName
+                                try {
+                                    Remove-Item -LiteralPath $itemPath -Recurse -Force -ErrorAction Stop
+                                } catch {
+                                    if (Test-Path -LiteralPath $itemPath -PathType Container) {
+                                        $null = cmd.exe /c "rmdir /s /q `"$itemPath`"" 2>&1
+                                    } else {
+                                        $null = cmd.exe /c "del /f /q `"$itemPath`"" 2>&1
+                                    }
+                                }
                             }
-                        }
-                        
-                        if ($details.Type -eq "FolderContent" -and -not (Test-Path $targetPath)) {
-                            New-Item -Path $targetPath -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+                        } else {
+                            # Itens do tipo File/Action: o caminho pode conter curingas (ex.: Minidump\*), entao -Path e intencional.
+                            try {
+                                Remove-Item -Path $targetPath -Recurse -Force -ErrorAction Stop
+                            } catch {
+                                if (Test-Path -LiteralPath $targetPath -PathType Container) {
+                                    $null = cmd.exe /c "rmdir /s /q `"$targetPath`"" 2>&1
+                                } else {
+                                    $null = cmd.exe /c "del /f /q `"$targetPath`"" 2>&1
+                                }
+                            }
                         }
                     }
                 }
                 
-                if ($details.Type -eq "Action" -and $details.Action) { try { & $details.Action } catch {} }
-                try { if ($details.PostAction) { & $details.PostAction } } catch {}
+                if ($details.Type -eq "Action" -and $details.Action) { try { & $details.Action } catch { Update-Status " ... AVISO: falha na acao: $($_.Exception.Message)" } }
+                try { if ($details.PostAction) { & $details.PostAction } } catch { Update-Status " ... AVISO: falha na pos-acao: $($_.Exception.Message)" }
             }
         }
     }
@@ -2013,7 +2042,8 @@ function Analyze-CleanableFiles {
                     Action = [scriptblock]{ 
                         try {
                             $session = [System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession
-                            $session.GetLogNames() | ForEach-Object {
+                            # O log de Seguranca e preservado (trilha de auditoria corporativa).
+                            $session.GetLogNames() | Where-Object { $_ -ne "Security" } | ForEach-Object {
                                 try { $session.ClearLog($_) } catch {}
                             }
                         } catch {}

@@ -1158,6 +1158,33 @@ $script:regCleanWork = {
         $cleaned = 0
         $failed = 0
 
+        # reg.exe sem prompt/travamento: stdin fechado, aspas/barras escapadas e timeout.
+        # (valor terminado em '\' fazia o cmd.exe engolir o /f e o reg.exe ficava esperando "Yes/No" para sempre)
+        function Invoke-RegDelete([string]$KeyPath, [string]$ValueName, [bool]$IsValue) {
+            $qa = { param($s) '"' + ($s -replace '(\\+)$', '$1$1') + '"' }
+            $argLine = 'delete ' + (& $qa $KeyPath)
+            if ($IsValue) { $argLine += ' /v ' + (& $qa $ValueName) }
+            $argLine += ' /f'
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = Join-Path $env:SystemRoot 'System32\reg.exe'
+            $psi.Arguments = $argLine
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            try { $p.StandardInput.Close() } catch {}
+            $so = $p.StandardOutput.ReadToEndAsync()
+            $se = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(20000)) {
+                try { $p.Kill() } catch {}
+                return @{ Code = -1; Text = 'tempo esgotado (20s) no reg.exe' }
+            }
+            $p.WaitForExit()
+            return @{ Code = $p.ExitCode; Text = ((@($so.Result, $se.Result) -join ' ').Trim()) }
+        }
+
         # Ordena pelo tamanho do texto para tentar apagar subchaves antes das chaves pai (embora reg delete /f resolva isso)
         foreach ($item in $entries) {
             $tagData = $item.Tag
@@ -1264,12 +1291,14 @@ $script:regCleanWork = {
                 if ($tagData -is [hashtable]) {
                     # Caso de VALORES
                     $valName = $tagData.ValueName
-                    $res = cmd.exe /c "reg delete `"$physicalPath`" /v `"$valName`" /f 2>&1"
-                    if ($LASTEXITCODE -eq 0) { $cmdSuccess = $true }
+                    $rr = Invoke-RegDelete $physicalPath $valName $true
+                    $res = $rr.Text
+                    if ($rr.Code -eq 0) { $cmdSuccess = $true }
                 } else {
                     # Caso de CHAVES
-                    $res = cmd.exe /c "reg delete `"$physicalPath`" /f 2>&1"
-                    if ($LASTEXITCODE -eq 0) { $cmdSuccess = $true }
+                    $rr = Invoke-RegDelete $physicalPath '' $false
+                    $res = $rr.Text
+                    if ($rr.Code -eq 0) { $cmdSuccess = $true }
                 }
 
                 if ($cmdSuccess) {

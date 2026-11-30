@@ -30,6 +30,7 @@ function Get-AZDefaultSettings {
         AutoAnalyze = $false
         RepoPath = ""
         AlwaysOnTop = $true
+        WindowW = 0; WindowH = 0; WindowMax = $false           # tamanho da janela lembrado entre aberturas (0 = padrao)
         # Compartilhamento via git (editaveis em Configuracoes > Repositorio Git)
         SharedBaseUrl = ""                                     # vazio = usa o endereco de atualizacao padrao
         GitRemoteUrl = "git@github.com:aalves90/aztools.git"
@@ -382,12 +383,28 @@ function Play-AZSound([string]$EventName, [string]$SpecOverride = "", [switch]$F
         $spec = if ($SpecOverride) { $SpecOverride } else { "$($script:settings["Sound$EventName"])" }
         if ([string]::IsNullOrWhiteSpace($spec) -or $spec -eq "None") { return }
         if ($spec.StartsWith("System:")) {
-            switch ($spec.Substring(7)) {
-                "Asterisk"    { [System.Media.SystemSounds]::Asterisk.Play() }
-                "Beep"        { [System.Media.SystemSounds]::Beep.Play() }
-                "Exclamation" { [System.Media.SystemSounds]::Exclamation.Play() }
-                "Hand"        { [System.Media.SystemSounds]::Hand.Play() }
-                "Question"    { [System.Media.SystemSounds]::Question.Play() }
+            # Toca o WAV direto de Windows\Media (nao depende do esquema de sons do usuario, que muitas vezes esta mudo/igual para todos os eventos)
+            $kind = $spec.Substring(7)
+            $wavName = switch ($kind) {
+                "Asterisk"    { "Windows Notify System Generic.wav" }
+                "Beep"        { "Windows Ding.wav" }
+                "Exclamation" { "Windows Exclamation.wav" }
+                "Hand"        { "Windows Critical Stop.wav" }
+                "Question"    { "Windows Notify.wav" }
+                default       { "" }
+            }
+            $wavPath = if ($wavName) { Join-Path $env:windir "Media\$wavName" } else { "" }
+            if ($wavPath -and (Test-Path -LiteralPath $wavPath)) {
+                $script:soundPlayer = New-Object System.Media.SoundPlayer($wavPath)
+                $script:soundPlayer.Play()
+            } else {
+                switch ($kind) {
+                    "Asterisk"    { [System.Media.SystemSounds]::Asterisk.Play() }
+                    "Beep"        { [System.Media.SystemSounds]::Beep.Play() }
+                    "Exclamation" { [System.Media.SystemSounds]::Exclamation.Play() }
+                    "Hand"        { [System.Media.SystemSounds]::Hand.Play() }
+                    "Question"    { [System.Media.SystemSounds]::Question.Play() }
+                }
             }
         } elseif ($spec.StartsWith("File:")) {
             $f = $spec.Substring(5)

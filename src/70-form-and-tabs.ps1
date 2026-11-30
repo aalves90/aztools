@@ -1,9 +1,15 @@
 ﻿# --- CRIAcaO DO FORMULARiO (continuacao) ---
-$form = New-Object System.Windows.Forms.Form
+$form = if ('AZForm' -as [type]) { New-Object AZForm } else { New-Object System.Windows.Forms.Form }
 $form.Text = 'AZTools || CDW'
 $script:appVersionInfo = 'AZTools 2.2 - Build 27112026'
 $script:defaultFormIcon = $form.Icon
-$form.Size = New-Object System.Drawing.Size(1200, 700) 
+# Tamanho: o salvo pelo usuario, ou um padrao maior (1360x820) limitado a area util da tela
+$script:workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.MinimumSize = New-Object System.Drawing.Size([math]::Min(960, $script:workArea.Width), [math]::Min(620, $script:workArea.Height))
+$form.MaximizedBounds = $script:workArea
+$wantW = if ([int]$script:settings.WindowW -ge 600) { [int]$script:settings.WindowW } else { 1360 }
+$wantH = if ([int]$script:settings.WindowH -ge 400) { [int]$script:settings.WindowH } else { 820 }
+$form.Size = New-Object System.Drawing.Size([math]::Min($wantW, $script:workArea.Width), [math]::Min($wantH, $script:workArea.Height))
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = 'None'
 $form.Padding = New-Object System.Windows.Forms.Padding(1)
@@ -73,6 +79,8 @@ $toolTipAccess = New-Object System.Windows.Forms.ToolTip
 $closeButtonTitle.add_Click({ $form.Close() })
 $minimizeButton.add_Click({ $form.WindowState = 'Minimized' })
 $maximizeButton.add_Click({ if ($form.WindowState -eq 'Normal') { $form.WindowState = 'Maximized' } else { $form.WindowState = 'Normal' } })
+$titleBar.add_DoubleClick({ if ($form.WindowState -eq 'Normal') { $form.WindowState = 'Maximized' } else { $form.WindowState = 'Normal' } })
+$form.add_Shown({ if ($script:settings.WindowMax) { $form.WindowState = 'Maximized' } })
 # Hover dos botoes da barra de titulo: tratado em Apply-DarkTheme via FlatAppearance (sem handlers que trocam BackColor)
 
 $settingsButton.Font = New-Object System.Drawing.Font("Segoe UI Symbol", 11)

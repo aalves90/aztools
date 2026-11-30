@@ -413,6 +413,27 @@ using System.Drawing.Drawing2D;
 using System.Net;
 using System.Windows.Forms;
 
+// Janela sem borda do sistema, mas redimensionavel pelas bordas e cantos (WM_NCHITTEST)
+public class AZForm : Form {
+    public int GripSize = 7;
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0084 && this.WindowState == FormWindowState.Normal) {   // WM_NCHITTEST
+            int lp = unchecked((int)(long)m.LParam);
+            Point p = this.PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+            int g = GripSize; bool l = p.X <= g, r = p.X >= this.ClientSize.Width - g, t = p.Y <= g, b = p.Y >= this.ClientSize.Height - g;
+            if (t && l) { m.Result = (IntPtr)13; return; }
+            if (t && r) { m.Result = (IntPtr)14; return; }
+            if (b && l) { m.Result = (IntPtr)16; return; }
+            if (b && r) { m.Result = (IntPtr)17; return; }
+            if (l) { m.Result = (IntPtr)10; return; }
+            if (r) { m.Result = (IntPtr)11; return; }
+            if (t) { m.Result = (IntPtr)12; return; }
+            if (b) { m.Result = (IntPtr)15; return; }
+        }
+        base.WndProc(ref m);
+    }
+}
+
 public class AZWebClient : WebClient {
     public int TimeoutMs = 20000;
     protected override WebRequest GetWebRequest(Uri address) {
@@ -652,6 +673,7 @@ function Get-AZDefaultSettings {
         AutoAnalyze = $false
         RepoPath = ""
         AlwaysOnTop = $true
+        WindowW = 0; WindowH = 0; WindowMax = $false           # tamanho da janela lembrado entre aberturas (0 = padrao)
         # Compartilhamento via git (editaveis em Configuracoes > Repositorio Git)
         SharedBaseUrl = ""                                     # vazio = usa o endereco de atualizacao padrao
         GitRemoteUrl = "git@github.com:aalves90/aztools.git"
@@ -1004,12 +1026,28 @@ function Play-AZSound([string]$EventName, [string]$SpecOverride = "", [switch]$F
         $spec = if ($SpecOverride) { $SpecOverride } else { "$($script:settings["Sound$EventName"])" }
         if ([string]::IsNullOrWhiteSpace($spec) -or $spec -eq "None") { return }
         if ($spec.StartsWith("System:")) {
-            switch ($spec.Substring(7)) {
-                "Asterisk"    { [System.Media.SystemSounds]::Asterisk.Play() }
-                "Beep"        { [System.Media.SystemSounds]::Beep.Play() }
-                "Exclamation" { [System.Media.SystemSounds]::Exclamation.Play() }
-                "Hand"        { [System.Media.SystemSounds]::Hand.Play() }
-                "Question"    { [System.Media.SystemSounds]::Question.Play() }
+            # Toca o WAV direto de Windows\Media (nao depende do esquema de sons do usuario, que muitas vezes esta mudo/igual para todos os eventos)
+            $kind = $spec.Substring(7)
+            $wavName = switch ($kind) {
+                "Asterisk"    { "Windows Notify System Generic.wav" }
+                "Beep"        { "Windows Ding.wav" }
+                "Exclamation" { "Windows Exclamation.wav" }
+                "Hand"        { "Windows Critical Stop.wav" }
+                "Question"    { "Windows Notify.wav" }
+                default       { "" }
+            }
+            $wavPath = if ($wavName) { Join-Path $env:windir "Media\$wavName" } else { "" }
+            if ($wavPath -and (Test-Path -LiteralPath $wavPath)) {
+                $script:soundPlayer = New-Object System.Media.SoundPlayer($wavPath)
+                $script:soundPlayer.Play()
+            } else {
+                switch ($kind) {
+                    "Asterisk"    { [System.Media.SystemSounds]::Asterisk.Play() }
+                    "Beep"        { [System.Media.SystemSounds]::Beep.Play() }
+                    "Exclamation" { [System.Media.SystemSounds]::Exclamation.Play() }
+                    "Hand"        { [System.Media.SystemSounds]::Hand.Play() }
+                    "Question"    { [System.Media.SystemSounds]::Question.Play() }
+                }
             }
         } elseif ($spec.StartsWith("File:")) {
             $f = $spec.Substring(5)
@@ -6441,11 +6479,17 @@ function Start-ResetWebExperience {
 }
 
 # --- CRIAcaO DO FORMULARiO (continuacao) ---
-$form = New-Object System.Windows.Forms.Form
+$form = if ('AZForm' -as [type]) { New-Object AZForm } else { New-Object System.Windows.Forms.Form }
 $form.Text = 'AZTools || CDW'
 $script:appVersionInfo = 'AZTools 2.2 - Build 27112026'
 $script:defaultFormIcon = $form.Icon
-$form.Size = New-Object System.Drawing.Size(1200, 700) 
+# Tamanho: o salvo pelo usuario, ou um padrao maior (1360x820) limitado a area util da tela
+$script:workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.MinimumSize = New-Object System.Drawing.Size([math]::Min(960, $script:workArea.Width), [math]::Min(620, $script:workArea.Height))
+$form.MaximizedBounds = $script:workArea
+$wantW = if ([int]$script:settings.WindowW -ge 600) { [int]$script:settings.WindowW } else { 1360 }
+$wantH = if ([int]$script:settings.WindowH -ge 400) { [int]$script:settings.WindowH } else { 820 }
+$form.Size = New-Object System.Drawing.Size([math]::Min($wantW, $script:workArea.Width), [math]::Min($wantH, $script:workArea.Height))
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = 'None'
 $form.Padding = New-Object System.Windows.Forms.Padding(1)
@@ -6515,6 +6559,8 @@ $toolTipAccess = New-Object System.Windows.Forms.ToolTip
 $closeButtonTitle.add_Click({ $form.Close() })
 $minimizeButton.add_Click({ $form.WindowState = 'Minimized' })
 $maximizeButton.add_Click({ if ($form.WindowState -eq 'Normal') { $form.WindowState = 'Maximized' } else { $form.WindowState = 'Normal' } })
+$titleBar.add_DoubleClick({ if ($form.WindowState -eq 'Normal') { $form.WindowState = 'Maximized' } else { $form.WindowState = 'Normal' } })
+$form.add_Shown({ if ($script:settings.WindowMax) { $form.WindowState = 'Maximized' } })
 # Hover dos botoes da barra de titulo: tratado em Apply-DarkTheme via FlatAppearance (sem handlers que trocam BackColor)
 
 $settingsButton.Font = New-Object System.Drawing.Font("Segoe UI Symbol", 11)
@@ -8096,6 +8142,13 @@ $script:progressTimer.Add_Tick({
 # ===================================================================================
 
 $form.Add_FormClosing({
+    # Lembra o tamanho da janela (o normal, mesmo se fechar maximizada)
+    try {
+        $b = if ($form.WindowState -eq 'Normal') { $form.Size } else { $form.RestoreBounds.Size }
+        $script:settings.WindowW = [int]$b.Width; $script:settings.WindowH = [int]$b.Height
+        $script:settings.WindowMax = ($form.WindowState -eq 'Maximized')
+        [void](Save-AZSettings)
+    } catch {}
     # Encerra tarefas de fundo pendentes (runspaces)
     try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { $j.Ps.Stop() } catch {}; try { $j.Ps.Dispose() } catch {} }; $script:asyncJobs.Clear() } catch {}
     # --- CORREcaO CRiTICA: MATAR O TIMER ---

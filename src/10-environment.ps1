@@ -57,6 +57,27 @@ using System.Drawing.Drawing2D;
 using System.Net;
 using System.Windows.Forms;
 
+// Janela sem borda do sistema, mas redimensionavel pelas bordas e cantos (WM_NCHITTEST)
+public class AZForm : Form {
+    public int GripSize = 7;
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0084 && this.WindowState == FormWindowState.Normal) {   // WM_NCHITTEST
+            int lp = unchecked((int)(long)m.LParam);
+            Point p = this.PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+            int g = GripSize; bool l = p.X <= g, r = p.X >= this.ClientSize.Width - g, t = p.Y <= g, b = p.Y >= this.ClientSize.Height - g;
+            if (t && l) { m.Result = (IntPtr)13; return; }
+            if (t && r) { m.Result = (IntPtr)14; return; }
+            if (b && l) { m.Result = (IntPtr)16; return; }
+            if (b && r) { m.Result = (IntPtr)17; return; }
+            if (l) { m.Result = (IntPtr)10; return; }
+            if (r) { m.Result = (IntPtr)11; return; }
+            if (t) { m.Result = (IntPtr)12; return; }
+            if (b) { m.Result = (IntPtr)15; return; }
+        }
+        base.WndProc(ref m);
+    }
+}
+
 public class AZWebClient : WebClient {
     public int TimeoutMs = 20000;
     protected override WebRequest GetWebRequest(Uri address) {

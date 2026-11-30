@@ -292,6 +292,13 @@ $script:progressTimer.Add_Tick({
 # ===================================================================================
 
 $form.Add_FormClosing({
+    # Lembra o tamanho da janela (o normal, mesmo se fechar maximizada)
+    try {
+        $b = if ($form.WindowState -eq 'Normal') { $form.Size } else { $form.RestoreBounds.Size }
+        $script:settings.WindowW = [int]$b.Width; $script:settings.WindowH = [int]$b.Height
+        $script:settings.WindowMax = ($form.WindowState -eq 'Maximized')
+        [void](Save-AZSettings)
+    } catch {}
     # Encerra tarefas de fundo pendentes (runspaces)
     try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { $j.Ps.Stop() } catch {}; try { $j.Ps.Dispose() } catch {} }; $script:asyncJobs.Clear() } catch {}
     # --- CORREcaO CRiTICA: MATAR O TIMER ---

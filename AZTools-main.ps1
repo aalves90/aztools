@@ -7143,7 +7143,7 @@ function Update-AZHomeLayout {
     $p = $script:homePanel
     if (-not $p -or $p.ClientSize.Width -lt 200) { return }
     $avail = $p.ClientSize.Width - $p.Padding.Horizontal
-    $groups = @{ AZHomeTpl = @{ Min = 290; H = 88 }; AZHomeQuick = @{ Min = 235; H = 74 }; AZHomeCfg = @{ Min = 290; H = 74 } }
+    $groups = @{ AZHomeTpl = @{ Min = 290; H = 88 }; AZHomeQuick = @{ Min = 270; H = 80 }; AZHomeCfg = @{ Min = 290; H = 88 } }
     $p.SuspendLayout()
     try {
         foreach ($c in $p.Controls) {

@@ -427,7 +427,7 @@ $godModeTabPage.Controls.Add($godModeGroup)
 
 # --- Controles Principais (Log, Botoes, Progresso) ---
 $statusGroup = New-Object System.Windows.Forms.GroupBox; $statusGroup.Text = "Log de Execução";
-$statusBox = New-Object System.Windows.Forms.TextBox; $statusBox.Multiline = $true; $statusBox.Dock = "Fill"; $statusBox.ScrollBars = "Vertical"; $statusBox.Font = "Consolas, 10"; $statusBox.ReadOnly = $true; $statusGroup.Controls.Add($statusBox)
+$statusBox = New-Object System.Windows.Forms.TextBox; $statusBox.Multiline = $true; $statusBox.Dock = "Fill"; $statusBox.ScrollBars = "Vertical"; $statusBox.Font = "Consolas, 8"; $statusBox.ReadOnly = $true; $statusGroup.Controls.Add($statusBox)
 # Barra de progresso geral (percentual + tarefa atual), abaixo do log
 if ('AZProgressBar' -as [type]) {
     $script:progressBar = New-Object AZProgressBar

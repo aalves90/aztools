@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Compila o AZTools.exe (launcher/atualizador) com o csc do .NET Framework 4 (ja vem no Windows; nada para instalar).
 
@@ -10,7 +10,7 @@
   Pasta de saida (padrao: dist\).
 #>
 [CmdletBinding()]
-param([switch]$TestBuild, [string]$Out)
+param([switch]$TestBuild, [string]$Out, [string]$IconImage)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -30,7 +30,10 @@ $asmVer = ($parts -join '.')
 
 # Icone (gerado uma vez; troque launcher\AZTools.ico por um arquivo seu se quiser)
 $ico = Join-Path $root 'launcher\AZTools.ico'
-if (-not (Test-Path $ico)) { & (Join-Path $PSScriptRoot 'New-Icon.ps1') -Path $ico }
+# Imagem de origem: -IconImage, ou launcher\icone.png/.jpg/.jpeg/.bmp (se existir) gera o .ico a partir dela
+if (-not $IconImage) { $IconImage = @('png', 'jpg', 'jpeg', 'bmp') | ForEach-Object { Join-Path $root "launcher\icone.$_" } | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+if ($IconImage) { & (Join-Path $PSScriptRoot 'New-Icon.ps1') -Path $ico -Source $IconImage }
+elseif (-not (Test-Path $ico)) { & (Join-Path $PSScriptRoot 'New-Icon.ps1') -Path $ico }
 
 # AssemblyInfo gerado
 $asm = Join-Path $obj 'AssemblyInfo.g.cs'

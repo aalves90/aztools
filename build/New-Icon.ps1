@@ -1,16 +1,25 @@
-<#
+﻿<#
 .SYNOPSIS  Gera launcher\AZTools.ico (icone padrao: quadrado arredondado roxo com "AZ"). Troque pelo seu .ico quando quiser.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Path)
+param([Parameter(Mandatory)][string]$Path, [string]$Source)
 
 Add-Type -AssemblyName System.Drawing
-$sizes = 16, 32, 48, 256
+if ($Source) { $srcImg = [System.Drawing.Image]::FromFile((Resolve-Path -LiteralPath $Source).Path) }
+$sizes = 16, 24, 32, 48, 64, 128, 256
 $pngs = foreach ($s in $sizes) {
     $bmp = New-Object System.Drawing.Bitmap($s, $s, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
     $g.Clear([System.Drawing.Color]::Transparent)
+    if ($Source) {
+        # icone a partir de uma imagem (PNG/JPG/BMP/GIF): cabe no quadrado, mantendo a proporcao e o fundo transparente
+        $g.InterpolationMode = 'HighQualityBicubic'; $g.PixelOffsetMode = 'HighQuality'
+        $k = [math]::Min($s / $srcImg.Width, $s / $srcImg.Height); $w2 = [int][math]::Round($srcImg.Width * $k); $h2 = [int][math]::Round($srcImg.Height * $k)
+        $g.DrawImage($srcImg, [int](($s - $w2) / 2), [int](($s - $h2) / 2), $w2, $h2); $g.Dispose()
+        $ms = New-Object System.IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+        , @{ Size = $s; Data = $ms.ToArray() }; continue
+    }
     $r = [int]($s * 0.22)
     $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
     $d = $r * 2; $m = [int]($s * 0.04); $w = $s - 2 * $m

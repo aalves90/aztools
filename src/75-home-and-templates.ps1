@@ -263,6 +263,7 @@ function Update-AZHomeLayout {
                 $by = 6; foreach ($b in @($c.Controls | Where-Object { $_.Tag -eq 'AZInfoBtn' })) { $b.Left = $c.ClientSize.Width - 78; $b.Top = $by; $by += 30 }
                 continue
             }
+            if ($c.Name -eq "AZHomeScore") { Update-AZScoreCardLayout $c $avail; continue }
             $g = $groups["$($c.Name)"]
             if ($g) {
                 $cols = [math]::Max(1, [math]::Floor($avail / ($g.Min + 12)))
@@ -310,6 +311,8 @@ function Build-AZHome {
         & $addHeader "Este computador"
         $p.Controls.Add((New-AZMachineInfoCard))
         Request-AZMachineInfo
+        & $addHeader "Conformidade"
+        $p.Controls.Add((New-AZScoreCard))
         & $addHeader "Templates de ação  (um clique executa a lista de tarefas)"
         $hidden = @(@($script:settings.HomeHidden) | ForEach-Object { ConvertTo-AZPlain "$_" })
         $anyShown = $false
@@ -347,6 +350,7 @@ function Build-AZHome {
         $p.Controls.AddRange(@($bHome, $bMgr, $bNew))
     } finally { $p.ResumeLayout($true) }
     Apply-DarkTheme -Control $p
+    Update-AZHomeScoreCard
     Update-AZHomeLayout
 }
 

@@ -16,6 +16,7 @@ $form.Add_Shown({
     Show-AZGreeting      # "Ola, <nome>" na barra de titulo e no log
     Update-Status "$($script:appVersionInfo) || CDW"
     try { $toolTipAccess.SetToolTip($titleLabel, $script:appVersionInfo) } catch { }
+    try { Start-AZComplianceCheck -Silent } catch { Update-Status "AVISO: conformidade automática não iniciou: $($_.Exception.Message)" }   # score da Home: roda em paralelo ao abrir
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
     Start-AZUpdateCheck  # confere se ha versao nova do proprio AZTools
     Start-AZUiWatchdog   # registra travamentos da janela em Logs\ui-stalls.log
@@ -45,5 +46,27 @@ $form.Add_Shown({
 Apply-DarkTheme -Control $form
 Apply-AZLayout
 Set-AZTopMost ([bool]$script:settings.AlwaysOnTop) $false
+function Stop-AZEverything {
+    # Fechar = encerrar tudo: tarefas de fundo, processos filhos (choco, reg, msiexec...) e o proprio PowerShell
+    try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { [void]$j.Ps.BeginStop($null, $null) } catch {} } } catch {}
+    try {
+        $me = $PID
+        $all = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name)
+        $kids = New-Object System.Collections.Generic.List[int]
+        $queue = New-Object System.Collections.Generic.Queue[int]; $queue.Enqueue($me)
+        while ($queue.Count -gt 0) {
+            $cur = $queue.Dequeue()
+            foreach ($p in $all) {
+                if ($p.ParentProcessId -eq $cur -and $p.ProcessId -ne $me -and -not $kids.Contains([int]$p.ProcessId) -and $p.Name -notmatch '^(explorer|csrss|wininit|services|svchost)\.exe$') {
+                    $kids.Add([int]$p.ProcessId); $queue.Enqueue([int]$p.ProcessId)
+                }
+            }
+        }
+        foreach ($id in $kids) { try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch {} }
+    } catch {}
+}
+
 [void]$form.ShowDialog()
 $form.Dispose()
+Stop-AZEverything
+[Environment]::Exit(0)

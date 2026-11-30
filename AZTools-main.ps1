@@ -7766,6 +7766,7 @@ function Update-AZHomeLayout {
                 $by = 6; foreach ($b in @($c.Controls | Where-Object { $_.Tag -eq 'AZInfoBtn' })) { $b.Left = $c.ClientSize.Width - 78; $b.Top = $by; $by += 30 }
                 continue
             }
+            if ($c.Name -eq "AZHomeScore") { Update-AZScoreCardLayout $c $avail; continue }
             $g = $groups["$($c.Name)"]
             if ($g) {
                 $cols = [math]::Max(1, [math]::Floor($avail / ($g.Min + 12)))
@@ -7813,6 +7814,8 @@ function Build-AZHome {
         & $addHeader "Este computador"
         $p.Controls.Add((New-AZMachineInfoCard))
         Request-AZMachineInfo
+        & $addHeader "Conformidade"
+        $p.Controls.Add((New-AZScoreCard))
         & $addHeader "Templates de ação  (um clique executa a lista de tarefas)"
         $hidden = @(@($script:settings.HomeHidden) | ForEach-Object { ConvertTo-AZPlain "$_" })
         $anyShown = $false
@@ -7850,6 +7853,7 @@ function Build-AZHome {
         $p.Controls.AddRange(@($bHome, $bMgr, $bNew))
     } finally { $p.ResumeLayout($true) }
     Apply-DarkTheme -Control $p
+    Update-AZHomeScoreCard
     Update-AZHomeLayout
 }
 
@@ -8901,6 +8905,95 @@ function Get-AZCompActiveList {
     return (Get-AZComplianceLists | Where-Object { $_.Name -eq $name } | Select-Object -First 1)
 }
 
+# ----- Score de conformidade (0 a 100) mostrado na Home -----
+# OK = 1 ponto, ATENCAO = meio ponto, FALHA = 0; itens "nao verificados" (?) ficam fora da conta.
+function Get-AZComplianceScore {
+    $res = @($script:compResults)
+    if ($res.Count -eq 0) { return $null }
+    $ok = @($res | Where-Object { $_.Status -eq 'OK' }).Count
+    $warn = @($res | Where-Object { $_.Status -eq 'ATENÇÃO' }).Count
+    $fail = @($res | Where-Object { $_.Status -eq 'FALHA' }).Count
+    $unk = $res.Count - $ok - $warn - $fail
+    $den = $ok + $warn + $fail
+    $score = if ($den -eq 0) { 0 } else { [int][math]::Round(100.0 * ($ok + 0.5 * $warn) / $den) }
+    return @{ Score = $score; Ok = $ok; Warn = $warn; Fail = $fail; Unk = $unk; Total = $res.Count }
+}
+
+function Get-AZScoreColor([int]$Score) {
+    if ($Score -ge 90) { return (Get-AZSemanticColor 'Ok') }
+    if ($Score -ge 70) { return (Get-AZSemanticColor 'Warn') }
+    return (Get-AZSemanticColor 'Bad')
+}
+
+function New-AZScoreCard {
+    $card = New-Object System.Windows.Forms.Panel
+    $card.Name = 'AZHomeScore'; $card.Height = 96; $card.Margin = New-Object System.Windows.Forms.Padding(6, 4, 6, 6)
+    $card.BorderStyle = 'FixedSingle'
+    $num = New-Object System.Windows.Forms.Label; $num.Tag = 'AZScoreNum'; $num.AutoSize = $false; $num.Location = New-Object System.Drawing.Point(10, 6); $num.Size = New-Object System.Drawing.Size(210, 58)
+    $num.Font = New-Object System.Drawing.Font("Segoe UI", 30, [System.Drawing.FontStyle]::Bold); $num.TextAlign = 'MiddleLeft'; $num.Text = "--/100"
+    $txt = New-Object System.Windows.Forms.Label; $txt.Tag = 'AZScoreText'; $txt.AutoSize = $false; $txt.AutoEllipsis = $true; $txt.Location = New-Object System.Drawing.Point(230, 8)
+    $txt.Font = New-Object System.Drawing.Font("Segoe UI", 9.5); $txt.Height = 54; $txt.Text = "Avaliando..."
+    $bar = New-Object System.Windows.Forms.Panel; $bar.Tag = 'AZScoreBar'; $bar.Height = 12; $bar.Left = 10; $bar.Top = 72
+    $bar.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $w = $s.ClientSize.Width; $h = $s.ClientSize.Height
+        $track = [System.Drawing.Color]::FromArgb(70, $script:themeColors.Foreground)
+        $b1 = New-Object System.Drawing.SolidBrush($track); $g.FillRectangle($b1, 0, 0, $w, $h); $b1.Dispose()
+        $st = $s.Parent.Tag
+        if ($st -is [hashtable] -and $st.Score -ge 0) {
+            $b2 = New-Object System.Drawing.SolidBrush((Get-AZScoreColor ([int]$st.Score))); $g.FillRectangle($b2, 0, 0, [int]($w * $st.Score / 100.0), $h); $b2.Dispose()
+        }
+    })
+    $b1 = New-Object System.Windows.Forms.Button; $b1.Text = "Reavaliar"; $b1.Tag = 'AZScoreBtn'; $b1.Size = New-Object System.Drawing.Size(84, 24)
+    $b1.Add_Click({ Start-AZComplianceCheck })
+    $b2 = New-Object System.Windows.Forms.Button; $b2.Text = "Detalhes"; $b2.Tag = 'AZScoreBtn'; $b2.Size = New-Object System.Drawing.Size(84, 24)
+    $b2.Add_Click({ try { $tabControl.SelectedTab = $script:complianceTabPage } catch { } })
+    $card.Controls.AddRange(@($num, $txt, $bar, $b1, $b2))
+    $card.Tag = @{ Score = -1 }
+    return $card
+}
+
+function Update-AZScoreCardLayout($card, [int]$avail) {
+    $card.Width = [math]::Max(300, $avail - 12)
+    $cw = $card.ClientSize.Width
+    foreach ($c in $card.Controls) {
+        switch ("$($c.Tag)") {
+            'AZScoreText' { $c.Width = [math]::Max(80, $cw - 230 - 100) }
+            'AZScoreBar'  { $c.Width = [math]::Max(80, $cw - 20 - 94) }
+            'AZScoreBtn'  { $c.Left = $cw - 92 }
+        }
+    }
+    $by = 8; foreach ($b in @($card.Controls | Where-Object { $_.Tag -eq 'AZScoreBtn' })) { $b.Top = $by; $by += 30 }
+}
+
+function Update-AZHomeScoreCard {
+    $p = $script:homePanel; if (-not $p) { return }
+    $card = $p.Controls | Where-Object { $_.Name -eq 'AZHomeScore' } | Select-Object -First 1
+    if (-not $card) { return }
+    $num = $card.Controls | Where-Object { $_.Tag -eq 'AZScoreNum' } | Select-Object -First 1
+    $txt = $card.Controls | Where-Object { $_.Tag -eq 'AZScoreText' } | Select-Object -First 1
+    $bar = $card.Controls | Where-Object { $_.Tag -eq 'AZScoreBar' } | Select-Object -First 1
+    $rerun = $card.Controls | Where-Object { $_.Text -eq 'Reavaliar' } | Select-Object -First 1
+    $sc = Get-AZComplianceScore
+    if ($rerun) { $rerun.Enabled = -not $script:compBusy }
+    if ($script:compBusy -and -not $sc) {
+        $card.Tag = @{ Score = -1 }; $num.Text = "--/100"; $num.ForeColor = Get-AZSemanticColor 'Muted'
+        $txt.Text = "Avaliando conformidade em segundo plano...`nVocê pode usar o programa normalmente."; $txt.ForeColor = $script:themeColors.Foreground
+    } elseif (-not $sc) {
+        $card.Tag = @{ Score = -1 }; $num.Text = "--/100"; $num.ForeColor = Get-AZSemanticColor 'Muted'
+        $txt.Text = "Ainda não avaliado. Clique em 'Reavaliar'."; $txt.ForeColor = $script:themeColors.Foreground
+    } else {
+        $card.Tag = @{ Score = $sc.Score }
+        $col = Get-AZScoreColor $sc.Score
+        $num.Text = "$($sc.Score)/100"; $num.ForeColor = $col
+        $lbl = if ($sc.Score -ge 90) { "Em conformidade" } elseif ($sc.Score -ge 70) { "Atenção: alguns itens precisam de ajuste" } else { "Fora de conformidade" }
+        $when = if ($script:compRunTime) { "  |  avaliado às $($script:compRunTime.ToString('HH:mm'))" } else { "" }
+        $txt.Text = "$lbl$(if ($script:compBusy) { '  (reavaliando...)' })`n$($sc.Ok) OK, $($sc.Warn) atenção, $($sc.Fail) falha(s)$(if ($sc.Unk) { ", $($sc.Unk) não verificado(s)" }) de $($sc.Total) itens$when"
+        $txt.ForeColor = $script:themeColors.Foreground
+    }
+    if ($bar) { $bar.Invalidate() }
+}
+
 function Update-AZComplianceView {
     $lv = $script:compList; if (-not $lv) { return }
     $lv.BeginUpdate(); $lv.Items.Clear()
@@ -8917,20 +9010,22 @@ function Update-AZComplianceView {
         $it.Tag = $r; [void]$lv.Items.Add($it)
     }
     $lv.EndUpdate()
+    try { Update-AZHomeScoreCard } catch { }
     $tot = @($script:compResults).Count
     if ($tot -eq 0) { $script:compSummary.Text = "Escolha um checklist e clique em 'Validar agora'."; return }
-    $pct = [int][math]::Round(100.0 * $ok / [math]::Max(1, ($tot - $unk)))
-    $script:compSummary.Text = "$tot itens: $ok OK, $warn atenção, $fail falha(s)$(if ($unk) { ", $unk não verificado(s)" })  |  conformidade: $pct%"
+    $pct = (Get-AZComplianceScore).Score
+    $script:compSummary.Text = "$tot itens: $ok OK, $warn atenção, $fail falha(s)$(if ($unk) { ", $unk não verificado(s)" })  |  score de conformidade: $pct/100"
     $script:compSummary.ForeColor = if ($fail -gt 0) { Get-AZSemanticColor 'Bad' } elseif ($warn -gt 0) { Get-AZSemanticColor 'Warn' } else { Get-AZSemanticColor 'Ok' }
 }
 
-function Start-AZComplianceCheck {
+function Start-AZComplianceCheck([switch]$Silent) {
     if ($script:compBusy) { return }
     $list = Get-AZCompActiveList
     if (-not $list) { return }
     $items = @(Resolve-AZComplianceItems $list)
-    if ($items.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Este checklist não tem itens. Use 'Editar checklist...'.", "Conformidade", "OK", "Information") | Out-Null; return }
+    if ($items.Count -eq 0) { if (-not $Silent) { [System.Windows.Forms.MessageBox]::Show($form, "Este checklist não tem itens. Use 'Editar checklist...'.", "Conformidade", "OK", "Information") | Out-Null }; return }
     $script:compBusy = $true; $script:compBtnRun.Enabled = $false
+    try { Update-AZHomeScoreCard } catch { }
     $script:compSummary.ForeColor = $script:themeColors.Foreground
     $script:compSummary.Text = "Validando $($items.Count) item(ns) (a consulta ao Windows Update pode levar até 1 minuto)..."
     Update-Status "Conformidade: validando '$($list.Name)' ($($items.Count) itens)..."
@@ -8947,7 +9042,7 @@ function Start-AZComplianceCheck {
     } -OnError {
         param($m)
         $script:compBusy = $false; $script:compBtnRun.Enabled = $true
-        $script:compSummary.Text = "Falha na validação: $m"; Update-Status "ERRO na validação de conformidade: $m"
+        $script:compSummary.Text = "Falha na validação: $m"; try { Update-AZHomeScoreCard } catch { }; Update-Status "ERRO na validação de conformidade: $m"
     }
 }
 
@@ -9403,7 +9498,7 @@ $form.Add_FormClosing({
         [void](Save-AZSettings)
     } catch {}
     # Encerra tarefas de fundo pendentes (runspaces)
-    try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { $j.Ps.Stop() } catch {}; try { $j.Ps.Dispose() } catch {} }; $script:asyncJobs.Clear() } catch {}
+    try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { [void]$j.Ps.BeginStop($null, $null) } catch {} } } catch {}
     # --- CORREcaO CRiTICA: MATAR O TIMER ---
     if ($script:shutdownTimer) {
         $script:shutdownTimer.Stop()
@@ -10049,6 +10144,7 @@ $form.Add_Shown({
     Show-AZGreeting      # "Ola, <nome>" na barra de titulo e no log
     Update-Status "$($script:appVersionInfo) || CDW"
     try { $toolTipAccess.SetToolTip($titleLabel, $script:appVersionInfo) } catch { }
+    try { Start-AZComplianceCheck -Silent } catch { Update-Status "AVISO: conformidade automática não iniciou: $($_.Exception.Message)" }   # score da Home: roda em paralelo ao abrir
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
     Start-AZUpdateCheck  # confere se ha versao nova do proprio AZTools
     Start-AZUiWatchdog   # registra travamentos da janela em Logs\ui-stalls.log
@@ -10078,5 +10174,27 @@ $form.Add_Shown({
 Apply-DarkTheme -Control $form
 Apply-AZLayout
 Set-AZTopMost ([bool]$script:settings.AlwaysOnTop) $false
+function Stop-AZEverything {
+    # Fechar = encerrar tudo: tarefas de fundo, processos filhos (choco, reg, msiexec...) e o proprio PowerShell
+    try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { [void]$j.Ps.BeginStop($null, $null) } catch {} } } catch {}
+    try {
+        $me = $PID
+        $all = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name)
+        $kids = New-Object System.Collections.Generic.List[int]
+        $queue = New-Object System.Collections.Generic.Queue[int]; $queue.Enqueue($me)
+        while ($queue.Count -gt 0) {
+            $cur = $queue.Dequeue()
+            foreach ($p in $all) {
+                if ($p.ParentProcessId -eq $cur -and $p.ProcessId -ne $me -and -not $kids.Contains([int]$p.ProcessId) -and $p.Name -notmatch '^(explorer|csrss|wininit|services|svchost)\.exe$') {
+                    $kids.Add([int]$p.ProcessId); $queue.Enqueue([int]$p.ProcessId)
+                }
+            }
+        }
+        foreach ($id in $kids) { try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch {} }
+    } catch {}
+}
+
 [void]$form.ShowDialog()
 $form.Dispose()
+Stop-AZEverything
+[Environment]::Exit(0)

@@ -305,7 +305,7 @@ $form.Add_FormClosing({
         [void](Save-AZSettings)
     } catch {}
     # Encerra tarefas de fundo pendentes (runspaces)
-    try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { $j.Ps.Stop() } catch {}; try { $j.Ps.Dispose() } catch {} }; $script:asyncJobs.Clear() } catch {}
+    try { $script:asyncTimer.Stop(); foreach ($j in @($script:asyncJobs)) { try { [void]$j.Ps.BeginStop($null, $null) } catch {} } } catch {}
     # --- CORREcaO CRiTICA: MATAR O TIMER ---
     if ($script:shutdownTimer) {
         $script:shutdownTimer.Stop()

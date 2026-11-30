@@ -146,6 +146,8 @@ $script:homePanel.Padding = New-Object System.Windows.Forms.Padding(10)
 $homeTabPage.Controls.Add($script:homePanel)
 $driversTabPage = New-Object System.Windows.Forms.TabPage; $driversTabPage.Text = "Drivers"
 $script:driversTabPage = $driversTabPage
+$complianceTabPage = New-Object System.Windows.Forms.TabPage; $complianceTabPage.Text = "Conformidade"
+$script:complianceTabPage = $complianceTabPage
 $systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutenção"
 $filesTabPage = New-Object System.Windows.Forms.TabPage; $filesTabPage.Text = "Limpeza de Arquivos e Registros"
 $personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "Personalização (Beta)"
@@ -157,7 +159,7 @@ $windowsFeaturesTabPage = New-Object System.Windows.Forms.TabPage; $windowsFeatu
 
 # Abas estaveis primeiro; as Beta ficam juntas no fim, depois de um separador (que nao pode ser selecionado)
 $sepTabPage = New-Object System.Windows.Forms.TabPage; $sepTabPage.Text = "- BETA -"; $sepTabPage.Tag = "AZSep"
-$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $softwaresTabPage, $driversTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $sepTabPage, $personalizationTabPage, $windowsFeaturesTabPage))
+$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $softwaresTabPage, $driversTabPage, $complianceTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $sepTabPage, $personalizationTabPage, $windowsFeaturesTabPage))
 $tabControl.Add_Selecting({ param($s, $e) if ($e.TabPage -and $e.TabPage.Tag -eq "AZSep") { $e.Cancel = $true } })
 Set-AZTabIcons
 

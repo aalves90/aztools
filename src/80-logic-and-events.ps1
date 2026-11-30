@@ -130,6 +130,7 @@ $endpointSecurityTasks.Keys | ForEach-Object { $endpointSecurityCheckedListBox.I
 Register-AZRunHandlers
 Build-AZHome   # aba Home: templates e botoes de acao rapida
 Build-AZDriversTab   # aba Drivers: inventario, verificacao de versoes e download
+Build-AZComplianceTab   # aba Conformidade: checklist de programas e atualizacoes
 Add-ListViewColumns $bloatwarePanel.Control @("(#)", "Nome", "Status")
 
 
@@ -255,7 +256,7 @@ $script:progressTimer.Add_Tick({
             $run.Done = $true; $run.DoneAt = Get-Date; $run.Sw.Stop(); $run.Percent = 100
             $run.StageText = if ($run.Failed) { "Concluída com falhas" } else { "Concluída" }
             $run.StateText = if ($run.Failed) { "Falhas" } else { "OK" }
-            if ($run.Item) { $run.Item.ForeColor = $(if ($run.Failed) { Get-AZSemanticColor 'Bad' } else { Get-AZSemanticColor 'Good' }) }
+            if ($run.Item) { $run.Item.ForeColor = $(if ($run.Failed) { Get-AZSemanticColor 'Bad' } else { Get-AZSemanticColor 'Ok' }) }
             Stop-AZRun $run
             Update-Status "Execução '$($run.Title)' $(if ($run.Failed) { 'concluída com uma ou mais falhas' } else { 'concluída com sucesso' })."
             Play-AZSound $(if ($run.Failed) { "Error" } else { "Success" })

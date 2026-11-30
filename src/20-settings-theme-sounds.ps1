@@ -41,6 +41,8 @@ function Get-AZDefaultSettings {
         ActionTemplates = @()                                  # templates de acao do usuario (aba Home)
         HomeIcons = @{}                                        # icone (emoji) escolhido por item da Home ("tpl|Nome" / "quick|Titulo")
         HomeHidden = @()                                       # itens da Home que o usuario escondeu ("tpl|Nome" / "quick|Titulo")
+        ComplianceLists = @()                                  # checklists de conformidade do usuario (aba Conformidade)
+        ComplianceActive = ""                                  # checklist selecionado
         CustomApps = @()
     }
 }
@@ -95,6 +97,17 @@ function Load-AZSettings {
         }
     }
     $s.ActionTemplates = $tpls.ToArray()
+    # Normaliza checklists de conformidade (JSON -> hashtables validadas)
+    $cl = New-Object System.Collections.Generic.List[object]
+    foreach ($l in @($s.ComplianceLists)) {
+        if ($null -eq $l) { continue }
+        $nm = ("$($l.Name)" -replace '[\x00-\x1F]', '').Trim()
+        if ($nm.Length -lt 2 -or $nm.Length -gt 40) { continue }
+        $ids = @(@($l.Items) | Where-Object { "$_" -match '^(app|sys):[a-z0-9]+$' } | ForEach-Object { "$_" })
+        $cus = @(@($l.Custom) | Where-Object { $_ -and "$($_.Name)" } | Select-Object -First 100 | ForEach-Object { @{ Name = "$($_.Name)"; Match = "$($_.Match)"; MinVersion = "$($_.MinVersion)"; Choco = "$($_.Choco)" } })
+        $cl.Add(@{ Name = $nm; Items = $ids; Custom = $cus })
+    }
+    $s.ComplianceLists = $cl.ToArray()
     $hi = @{}
     $rawIcons = $s.HomeIcons
     $pairs = if ($rawIcons -is [System.Collections.IDictionary]) { $rawIcons.Keys | ForEach-Object { @{ N = "$_"; V = $rawIcons[$_] } } } elseif ($rawIcons) { $rawIcons.PSObject.Properties | ForEach-Object { @{ N = $_.Name; V = $_.Value } } } else { @() }
@@ -280,8 +293,8 @@ function Set-AZTabIcons {
         $useMdl2 = $fonts -contains 'Segoe MDL2 Assets'
         $fontName = if ($useMdl2) { 'Segoe MDL2 Assets' } else { 'Segoe UI Symbol' }
         # Ordem = ordem das abas. (MDL2 / alternativa Unicode caso a fonte nao exista)
-        $mdl2 = @(0xE80F, 0xE713, 0xE74D, 0xE71D, 0xE772, 0xE945, 0xEA18, 0xE734, 0xE712, 0xE771, 0xE8FD)
-        $uni  = @(0x2302, 0x2699, 0x2702, 0x25A3, 0x2328, 0x26A1, 0x26E8, 0x2605, 0x22EE, 0x270E, 0x2630)
+        $mdl2 = @(0xE80F, 0xE713, 0xE74D, 0xE71D, 0xE772, 0xE73E, 0xE945, 0xEA18, 0xE734, 0xE712, 0xE771, 0xE8FD)
+        $uni  = @(0x2302, 0x2699, 0x2702, 0x25A3, 0x2328, 0x2714, 0x26A1, 0x26E8, 0x2605, 0x22EE, 0x270E, 0x2630)
         $codes = if ($useMdl2) { $mdl2 } else { $uni }
         $script:tabGlyphs = @($codes | ForEach-Object { [string][char]$_ })
         $script:tabGlyphFontName = $fontName

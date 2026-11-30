@@ -9,6 +9,41 @@ $script:drvInstalled = @()
 $script:drvUpdates = @()
 $script:drvChecked = $false
 
+$script:drvCatMap = @{}
+$script:drvCatChecked = $false
+$script:drvFlow = $null
+
+$script:drvRestorePointWork = {
+    try { Checkpoint-Computer -Description "AZTools - antes de atualizar drivers" -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; return "Ponto de restauração criado." }
+    catch { return "Ponto de restauração NÃO criado: $($_.Exception.Message)" }
+}
+
+# Busca AUTOMATICA no Catalogo do Microsoft Update por hardware (VEN/DEV ou VID/PID): devolve o pacote mais recente de cada consulta
+$script:drvCatalogAutoWork = {
+    param($queries)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+    $strip = { param($s) (([regex]::Replace("$s", '<[^>]+>', ' ')) -replace '\s+', ' ').Trim() }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($q in $queries) {
+        try {
+            $r = Invoke-WebRequest -Uri ("https://www.catalog.update.microsoft.com/Search.aspx?q=" + [uri]::EscapeDataString($q)) -UseBasicParsing -TimeoutSec 30
+            $best = $null
+            foreach ($m in [regex]::Matches($r.Content, '<tr[^>]*id="([0-9a-fA-F\-]{36})_R\d+"[^>]*>(.*?)</tr>', 'Singleline')) {
+                $c = @{}
+                foreach ($cm in [regex]::Matches($m.Groups[2].Value, '_C(\d)_R\d+"[^>]*>(.*?)</td>', 'Singleline')) { $c[[int]$cm.Groups[1].Value] = & $strip $cm.Groups[2].Value }
+                if (-not $c.ContainsKey(1) -or -not $c.ContainsKey(2)) { continue }
+                # so pacotes de Windows 10/11 para este PC (x64); fora servidor, ARM, versoes antigas e Insider
+                if ($c[2] -notmatch 'Windows (10|11)' -or "$($c[2]) $($c[1])" -match 'Server|ARM64|Insider|Windows 7|Windows 8') { continue }
+                $date = $null; try { $date = [datetime]::ParseExact($c[4], 'M/d/yyyy', [Globalization.CultureInfo]::InvariantCulture) } catch { }
+                $cand = [pscustomobject]@{ Query = $q; UpdateId = $m.Groups[1].Value; Title = $c[1]; Products = $c[2]; Class = $c[3]; Date = $date; Version = $c[5]; Size = ($c[6] -replace '\s*\d{6,}\s*$', '') }
+                if (-not $best -or ($cand.Date -and (-not $best.Date -or $cand.Date -gt $best.Date))) { $best = $cand }
+            }
+            if ($best) { $out.Add($best) }
+        } catch { }
+    }
+    return $out.ToArray()
+}
+
 # ---------- trabalhos em segundo plano (AUTOSSUFICIENTES: rodam em outro runspace) ----------
 $script:drvInventoryWork = {
     $cs = Get-CimInstance Win32_ComputerSystem
@@ -157,6 +192,40 @@ function Get-AZVersionFromText([string]$Text) {
     return ""
 }
 
+function Get-AZDriverQuery($Row) {
+    # identificador de hardware usado na busca do Catalogo: PCI (VEN/DEV) ou USB (VID/PID)
+    $hw = "$($Row.HardwareId)"
+    if ($hw -match '(VEN_[0-9A-Fa-f]{4}&DEV_[0-9A-Fa-f]{4})') { return $Matches[1].ToUpper() }
+    if ($hw -match '(VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4})') { return $Matches[1].ToUpper() }
+    return ""
+}
+
+function Get-AZCatalogQueries {
+    # drivers de fabricante (nao genericos), sem atualizacao no Windows Update, mais importantes e mais antigos primeiro (max. 40 consultas)
+    $order = @{ 'NET' = 0; 'DISPLAY' = 1; 'MEDIA' = 2; 'BLUETOOTH' = 3; 'SYSTEM' = 4; 'CAMERA' = 5; 'IMAGE' = 5; 'SENSOR' = 6; 'SCSIADAPTER' = 7; 'HDC' = 7; 'FIRMWARE' = 8 }
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($d in @($script:drvInstalled)) {
+        if ("$($d.Provider)" -match 'Microsoft' -or "$($d.Manufacturer)" -match 'Microsoft|^\(Standard|^\(Padr') { continue }
+        if (Get-AZDriverUpdateFor $d) { continue }
+        $q = Get-AZDriverQuery $d; if (-not $q) { continue }
+        $k = "$($d.Class)".ToUpper()
+        $rows.Add([pscustomobject]@{ Q = $q; Rank = $(if ($order.ContainsKey($k)) { $order[$k] } else { 9 }); Date = $(if ($d.Date) { [datetime]$d.Date } else { [datetime]::MinValue }) })
+    }
+    return @($rows | Sort-Object Rank, Date | ForEach-Object { $_.Q } | Select-Object -Unique | Select-Object -First 40)
+}
+
+function Get-AZCatalogFor($Row) {
+    # pacote do Catalogo mais novo que o driver instalado (compara a versao; sem versao comparavel, a data)
+    if (-not $script:drvCatChecked) { return $null }
+    $q = Get-AZDriverQuery $Row
+    if (-not $q -or -not $script:drvCatMap.ContainsKey($q)) { return $null }
+    $c = $script:drvCatMap[$q]
+    $inst = $null; $new = $null
+    if ([version]::TryParse("$($Row.Version)", [ref]$inst) -and [version]::TryParse("$($c.Version)", [ref]$new)) { if ($new -gt $inst) { return $c } else { return $null } }
+    if ($c.Date -and $Row.Date -and ([datetime]$c.Date) -gt ([datetime]$Row.Date).AddDays(180)) { return $c }
+    return $null
+}
+
 function Get-AZDriverUpdateFor($Row) {
     $hw = "$($Row.HardwareId)".ToLower()
     if (-not $hw) { return $null }
@@ -171,7 +240,8 @@ function Get-AZDriverUpdateFor($Row) {
 function Save-AZDriversCache {
     $iso = { param($v) if ($v) { ([datetime]$v).ToString('o') } else { '' } }
     Set-AZCache 'drivers' @{
-        Machine = $script:drvMachine; Checked = [bool]$script:drvChecked
+        Machine = $script:drvMachine; Checked = [bool]$script:drvChecked; CatChecked = [bool]$script:drvCatChecked
+        CatUpdates = @($script:drvCatMap.Values | ForEach-Object { @{ Query = $_.Query; UpdateId = $_.UpdateId; Title = $_.Title; Products = $_.Products; Class = $_.Class; Date = $(if ($_.Date) { ([datetime]$_.Date).ToString('o') } else { '' }); Version = $_.Version; Size = $_.Size } })
         Drivers = @($script:drvInstalled | ForEach-Object { @{ Name = $_.Name; Class = $_.Class; Manufacturer = $_.Manufacturer; Provider = $_.Provider; Version = $_.Version; Date = (& $iso $_.Date); Inf = $_.Inf; HardwareId = $_.HardwareId; DeviceId = $_.DeviceId } })
         Updates = @($script:drvUpdates | ForEach-Object { @{ UpdateId = $_.UpdateId; Title = $_.Title; Manufacturer = $_.Manufacturer; Model = $_.Model; Class = $_.Class; Provider = $_.Provider; VerDate = (& $iso $_.VerDate); HardwareId = $_.HardwareId; SizeMB = $_.SizeMB } })
     }
@@ -186,6 +256,9 @@ function Restore-AZDriversCache {
     $script:drvInstalled = @(@($c.Data.Drivers) | ForEach-Object { [pscustomobject]@{ Name = "$($_.Name)"; Class = "$($_.Class)"; Manufacturer = "$($_.Manufacturer)"; Provider = "$($_.Provider)"; Version = "$($_.Version)"; Date = (& $dt $_.Date); Inf = "$($_.Inf)"; HardwareId = "$($_.HardwareId)"; DeviceId = "$($_.DeviceId)" } })
     $script:drvUpdates = @(@($c.Data.Updates) | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ UpdateId = "$($_.UpdateId)"; Title = "$($_.Title)"; Manufacturer = "$($_.Manufacturer)"; Model = "$($_.Model)"; Class = "$($_.Class)"; Provider = "$($_.Provider)"; VerDate = (& $dt $_.VerDate); HardwareId = "$($_.HardwareId)"; SizeMB = $_.SizeMB } })
     $script:drvChecked = [bool]$c.Data.Checked
+    $script:drvCatMap = @{}
+    foreach ($cu in @($c.Data.CatUpdates | Where-Object { $_ })) { $script:drvCatMap["$($cu.Query)"] = [pscustomobject]@{ Query = "$($cu.Query)"; UpdateId = "$($cu.UpdateId)"; Title = "$($cu.Title)"; Products = "$($cu.Products)"; Class = "$($cu.Class)"; Date = (& $dt $cu.Date); Version = "$($cu.Version)"; Size = "$($cu.Size)" } }
+    $script:drvCatChecked = [bool]$c.Data.CatChecked
     $script:drvCacheTime = $c.Time
     $script:drvMachineLabel.Text = "$($script:drvMachine.Manufacturer) | $($script:drvMachine.Model) | Serial: $($script:drvMachine.Serial)"
     return $true
@@ -204,28 +277,46 @@ function Update-AZDriversList {
         $isMs = ("$($d.Provider)" -match 'Microsoft' -or "$($d.Manufacturer)" -match 'Microsoft|^\(Standard|^\(Padr')
         if ($hideMs -and $isMs) { continue }
         $upd = if ($script:drvChecked) { Get-AZDriverUpdateFor $d } else { $null }
+        $cat = if (-not $upd) { Get-AZCatalogFor $d } else { $null }
         $years = if ($d.Date) { [math]::Round(($now - [datetime]$d.Date).TotalDays / 365.25, 1) } else { $null }
-        if ($onlyUpd -and -not $upd) { continue }
+        if ($onlyUpd -and -not $upd -and -not $cat) { continue }
         $status = if ($upd) { "Atualização disponível: $($upd.VerDate.ToString('dd/MM/yyyy')) ($($upd.SizeMB) MB) - Windows Update" }
+                  elseif ($cat) { "Novo no Catálogo Microsoft$(if ($cat.Date) { " ($($cat.Date.ToString('dd/MM/yyyy')))" }) - instalação automática" }
                   elseif (-not $script:drvChecked) { "Não verificado" }
                   elseif ($years -ne $null -and $years -gt 3 -and -not $isMs) { "Antigo ($years anos) - confira no fabricante" }
                   else { "Sem atualização no Windows Update" }
         $newVer = ""; $newDate = ""
         if ($upd) { $newVer = Get-AZVersionFromText $upd.Title; if (-not $newVer) { $newVer = "(ver título)" }; $newDate = $upd.VerDate.ToString('dd/MM/yyyy') }
+        elseif ($cat) { $newVer = $(if ("$($cat.Version)" -match '^\s*(n/a)?\s*$') { "(sem versão)" } else { "$($cat.Version)" }); $newDate = $(if ($cat.Date) { $cat.Date.ToString('dd/MM/yyyy') } else { '' }) }
         $it = New-Object System.Windows.Forms.ListViewItem("$($d.Name)")
         [void]$it.SubItems.Add("$($d.Class)"); [void]$it.SubItems.Add("$($d.Manufacturer)"); [void]$it.SubItems.Add("$($d.Version)")
         [void]$it.SubItems.Add($(if ($d.Date) { ([datetime]$d.Date).ToString('dd/MM/yyyy') } else { '' }))
         [void]$it.SubItems.Add($newVer); [void]$it.SubItems.Add($newDate)
         [void]$it.SubItems.Add($(if ($years -ne $null) { "$years a" } else { '' })); [void]$it.SubItems.Add($status)
-        $it.Tag = @{ Row = $d; Update = $upd }
-        if ($upd) { $it.ForeColor = Get-AZSemanticColor 'Warn'; $withUpd++ }
+        $it.Tag = @{ Row = $d; Update = $upd; Cat = $cat }
+        if ($upd -or $cat) { $it.ForeColor = Get-AZSemanticColor 'Warn'; $withUpd++ }
         elseif ($script:drvChecked -and $years -ne $null -and $years -gt 3 -and -not $isMs) { $it.ForeColor = Get-AZSemanticColor 'Info'; $old++ }
         $rows.Add($it); $shown++
     }
     $lv.BeginUpdate()
     try { $lv.Items.Clear(); $lv.Items.AddRange($rows.ToArray()) } finally { $lv.EndUpdate() }
     $cacheNote = if ($script:drvCacheTime) { " (dados do cache de $(Format-AZCacheTime $script:drvCacheTime); clique em 'Escanear e verificar' para atualizar)" } else { "" }
-    $script:drvSummary.Text = "$shown driver(s) exibido(s) de $(@($script:drvInstalled).Count).$cacheNote $(if ($script:drvChecked) { "$withUpd com atualizacao no Windows Update; $old antigo(s) (3+ anos) sem versao nova encontrada." } else { 'Clique em ''Escanear e verificar'' para procurar versoes novas.' })"
+    $script:drvSummary.Text = "$shown driver(s) exibido(s) de $(@($script:drvInstalled).Count).$cacheNote $(if ($script:drvChecked) { "$withUpd com versão nova (Windows Update ou Catálogo Microsoft); $old antigo(s) (3+ anos) sem versao nova encontrada." } else { 'Clique em ''Escanear e verificar'' para procurar versoes novas.' })"
+}
+
+$script:drvScanPending = 0
+$script:drvScanTimer = $null
+
+function Complete-AZDriverScanPart {
+    # chamado quando cada fonte (Windows Update / Catalogo) termina; libera os botoes quando as duas acabam
+    $script:drvScanPending = [math]::Max(0, $script:drvScanPending - 1)
+    Save-AZDriversCache
+    Update-AZDriversList
+    if ($script:drvChecked -or $script:drvCatChecked) { $script:drvBtnInstall.Enabled = $true }
+    if ($script:drvScanPending -eq 0) {
+        $script:drvBtnScan.Enabled = $true
+        if ($script:drvScanTimer) { $script:drvScanTimer.Stop() }
+    }
 }
 
 function Start-AZDriverScan {
@@ -236,24 +327,51 @@ function Start-AZDriverScan {
         param($r)
         $res = $r[0]
         $script:drvMachine = $res.Machine; $script:drvInstalled = @($res.Drivers); $script:drvChecked = $false; $script:drvUpdates = @(); $script:drvCacheTime = $null
+        $script:drvCatMap = @{}; $script:drvCatChecked = $false
         $script:drvMachineLabel.Text = "$($res.Machine.Manufacturer) | $($res.Machine.Model) | Serial: $($res.Machine.Serial)"
         Update-AZDriversList
-        Update-Status "Drivers: $(@($script:drvInstalled).Count) drivers lidos. Consultando o Windows Update por versões novas..."
-        $script:drvSummary.Text = "Consultando o Windows Update (pode levar de 30 s a 2 min)..."
+        $qs = @(Get-AZCatalogQueries)
+        $script:drvScanPending = 2
+        $script:drvSummary.Text = "Consultando o Windows Update e o Catálogo da Microsoft em paralelo (de 1 a 3 min)..."
+        Update-Status "Drivers: $(@($script:drvInstalled).Count) drivers lidos. Consultando Windows Update e Catálogo ($($qs.Count) dispositivos) em paralelo..."
+        # se uma das fontes travar (o Windows Update as vezes demora muito), libera os botoes depois de 5 min
+        if (-not $script:drvScanTimer) {
+            $script:drvScanTimer = New-Object System.Windows.Forms.Timer; $script:drvScanTimer.Interval = 300000
+            $script:drvScanTimer.Add_Tick({
+                $script:drvScanTimer.Stop()
+                if ($script:drvScanPending -gt 0) {
+                    $script:drvScanPending = 0; $script:drvBtnScan.Enabled = $true
+                    Update-Status "AVISO: uma das consultas de drivers está demorando muito; os resultados disponíveis já foram mostrados."
+                }
+            })
+        }
+        $script:drvScanTimer.Stop(); $script:drvScanTimer.Start()
+
         Start-AZAsync -Work $script:drvWuaSearchWork -OnDone {
             param($r2)
             $script:drvUpdates = @($r2 | Where-Object { $_ })
             $script:drvChecked = $true
-            Save-AZDriversCache
-            Update-AZDriversList
             Update-Status "Drivers: Windows Update ofereceu $(@($script:drvUpdates).Count) atualização(oes) de driver."
-            $script:drvBtnScan.Enabled = $true; $script:drvBtnInstall.Enabled = $true
+            Complete-AZDriverScanPart
         } -OnError {
             param($m)
-            $script:drvChecked = $false; Update-AZDriversList
-            $script:drvSummary.Text = "Não foi possível consultar o Windows Update: $m"
             Update-Status "AVISO: consulta ao Windows Update falhou: $m"
-            $script:drvBtnScan.Enabled = $true; $script:drvBtnInstall.Enabled = $true
+            Complete-AZDriverScanPart
+        }
+
+        if ($qs.Count -eq 0) { $script:drvCatChecked = $true; Complete-AZDriverScanPart }
+        else {
+            Start-AZAsync -Work $script:drvCatalogAutoWork -ArgumentList @(, $qs) -OnDone {
+                param($r3)
+                foreach ($x in @($r3 | Where-Object { $_ })) { $script:drvCatMap["$($x.Query)"] = $x }
+                $script:drvCatChecked = $true
+                Update-Status "Drivers: o Catálogo retornou pacotes para $($script:drvCatMap.Count) dispositivo(s); os mais novos que o instalado aparecem marcáveis."
+                Complete-AZDriverScanPart
+            } -OnError {
+                param($m)
+                Update-Status "AVISO: busca no Catálogo falhou: $m"
+                Complete-AZDriverScanPart
+            }
         }
     } -OnError {
         param($m)
@@ -263,37 +381,157 @@ function Start-AZDriverScan {
 }
 
 function Install-AZDriverUpdates {
-    $sel = @($script:drvList.CheckedItems | Where-Object { $_.Tag.Update })
-    if ($sel.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Marque pelo menos um driver com 'Atualização disponível'.", "Drivers", "OK", "Information") | Out-Null; return }
-    $ids = @($sel | ForEach-Object { $_.Tag.Update.UpdateId } | Select-Object -Unique)
-    $names = ($sel | Select-Object -First 8 | ForEach-Object { "- $($_.Text)" }) -join "`n"
-    if ($sel.Count -gt 8) { $names += "`n... e mais $($sel.Count - 8)" }
-    if (-not (Confirm-Action "Instalar $($ids.Count) atualização(oes) de driver pelo Windows Update?`n`n$names`n`nSera criado um ponto de restauração (se o Windows permitir). Algumas atualizações pedem reinício e a tela pode piscar durante a instalação de video/rede.")) { return }
+    # Instala TUDO que estiver marcado: Windows Update (WUA) e pacotes do Catalogo (baixa, confere hash/assinatura e instala com pnputil)
+    $checked = @($script:drvList.CheckedItems)
+    $wua = @($checked | Where-Object { $_.Tag.Update })
+    $cat = @($checked | Where-Object { -not $_.Tag.Update -and $_.Tag.Cat })
+    if (($wua.Count + $cat.Count) -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Marque pelo menos um driver que tenha versão nova (coluna 'Versão nova').", "Drivers", "OK", "Information") | Out-Null; return }
+    $ids = @($wua | ForEach-Object { $_.Tag.Update.UpdateId } | Select-Object -Unique)
+    $catItems = @($cat | Group-Object { $_.Tag.Cat.UpdateId } | ForEach-Object { $f = $_.Group[0]; @{ Name = "$($f.Text)"; Cat = $f.Tag.Cat; Row = $f.Tag.Row } })
+    $all = @($wua) + @($cat)
+    $names = ($all | Select-Object -First 8 | ForEach-Object { "- $($_.Text)" }) -join "`n"
+    if ($all.Count -gt 8) { $names += "`n... e mais $($all.Count - 8)" }
+    $how = @(); if ($ids.Count -gt 0) { $how += "$($ids.Count) pelo Windows Update" }; if ($catItems.Count -gt 0) { $how += "$($catItems.Count) pelo Catálogo da Microsoft (baixa o pacote, confere hash e assinatura e instala com o pnputil)" }
+    $risky = @($all | Where-Object { "$($_.Tag.Row.Class)" -match 'SCSIAdapter|HDC|Firmware' -or "$($_.Text)" -match 'VMD|RST|NVMe|Storage' })
+    $riskNote = if ($risky.Count -gt 0) { "`n`nATENÇÃO: a seleção inclui controlador de armazenamento/firmware ($($risky.Count)). Uma troca errada pode impedir o boot ou pedir a chave do BitLocker: confirme que tem a chave de recuperação e um backup." } else { "" }
+    if (-not (Confirm-Action "Instalar agora: $($how -join '; ').`n`n$names`n`nSerá criado um ponto de restauração antes (se o Windows permitir). Alguns drivers pedem reinício e a tela pode piscar durante a instalação de vídeo/rede.$riskNote" "Instalar drivers")) { return }
+    $script:drvFlow = @{ Ids = $ids; Items = $catItems; Idx = 0; Reboot = $false; Ok = 0; Fail = 0 }
     $script:drvBtnScan.Enabled = $false; $script:drvBtnInstall.Enabled = $false
     $script:drvSummary.Text = "Instalando drivers (baixa e instala; pode demorar vários minutos)..."
-    Update-Status "Drivers: instalando $($ids.Count) atualização(oes) pelo Windows Update..."
-    Set-AZProgress 0 "Instalando drivers pelo Windows Update" $false $true 100
+    Update-Status "Drivers: instalando $($ids.Count) pelo Windows Update e $($catItems.Count) pelo Catálogo..."
+    Set-AZProgress 0 "Preparando a instalação de drivers" $false $true 100
     $script:progTaskSw = [System.Diagnostics.Stopwatch]::StartNew()
-    Start-AZAsync -Work $script:drvWuaInstallWork -ArgumentList @(, $ids) -OnDone {
+    Start-AZAsync -Work $script:drvRestorePointWork -OnDone {
         param($r)
-        Set-AZProgress 100 "Concluído"
-        $res = $r[0]
-        if ($res.Note) { Update-Status "Drivers: $($res.Note)" }
+        Update-Status "Drivers: $(@($r)[0])"
+        Step-AZDriverFlowWua
+    } -OnError { param($m) Update-Status "AVISO: ponto de restauração: $m"; Step-AZDriverFlowWua }
+}
+
+function Step-AZDriverFlowWua {
+    $f = $script:drvFlow
+    if (@($f.Ids).Count -eq 0) { Step-AZDriverFlowCat; return }
+    Set-AZProgress 5 "Windows Update: baixando e instalando $(@($f.Ids).Count) driver(s)" $false $true 100
+    Start-AZAsync -Work $script:drvWuaInstallWork -ArgumentList @(, $f.Ids) -OnDone {
+        param($r)
+        $f = $script:drvFlow; $res = $r[0]
         if ($res.Message) { Update-Status "Drivers: $($res.Message)" }
-        foreach ($i in @($res.Items)) { Update-Status ("   - {0}: {1}" -f $i.Title, $(switch ($i.Code) { 2 { 'instalado' } 3 { 'instalado com avisos' } 4 { 'FALHOU' } 5 { 'cancelado' } default { "código $($i.Code)" } })) }
-        if ($res.Reboot) { $script:rebootRequired = $true }
-        $txt = if ($res.Ok) { "Atualizações de driver instaladas.$(if ($res.Reboot) { ' E necessario REINICIAR o computador.' })" } else { "A instalação terminou com problemas. $($res.Message)" }
-        Update-Status "Drivers: $txt"
-        [System.Windows.Forms.MessageBox]::Show($form, "$txt`n`n$($res.Note)", "Drivers", "OK", $(if ($res.Ok) { "Information" } else { "Warning" })) | Out-Null
-        $script:drvBtnScan.Enabled = $true; $script:drvBtnInstall.Enabled = $true
-        Start-AZDriverScan
+        foreach ($i in @($res.Items)) {
+            Update-Status ("   - {0}: {1}" -f $i.Title, $(switch ($i.Code) { 2 { 'instalado' } 3 { 'instalado com avisos' } 4 { 'FALHOU' } 5 { 'cancelado' } default { "código $($i.Code)" } }))
+            if ($i.Code -in 2, 3) { $f.Ok++ } else { $f.Fail++ }
+        }
+        if (-not @($res.Items).Count) { $f.Fail += @($f.Ids).Count }
+        if ($res.Reboot) { $f.Reboot = $true }
+        Step-AZDriverFlowCat
     } -OnError {
         param($m)
-        Set-AZProgress 100 "Falha" $true
-        Update-Status "ERRO ao instalar drivers: $m"
-        [System.Windows.Forms.MessageBox]::Show($form, "Falha ao instalar: $m", "Drivers", "OK", "Error") | Out-Null
-        $script:drvBtnScan.Enabled = $true; $script:drvBtnInstall.Enabled = $true
+        $f = $script:drvFlow; Update-Status "ERRO no Windows Update: $m"; $f.Fail += @($f.Ids).Count
+        Step-AZDriverFlowCat
     }
+}
+
+function Step-AZDriverFlowCat {
+    $f = $script:drvFlow
+    $n = @($f.Items).Count
+    if ($f.Idx -ge $n) { Complete-AZDriverFlow; return }
+    $it = $f.Items[$f.Idx]
+    Set-AZProgress (100.0 * $f.Idx / $n) "Catálogo: baixando $($it.Name) ($($f.Idx + 1) de $n)" $false $true (100.0 * ($f.Idx + 1) / $n)
+    $safe = ($it.Cat.Title -replace '[\\/:*?"<>|]', '_'); if ($safe.Length -gt 60) { $safe = $safe.Substring(0, 60) }
+    $dest = Join-Path ([Environment]::GetFolderPath('UserProfile')) "Downloads\AZTools-Drivers\$safe"
+    Update-Status "Drivers: baixando '$($it.Cat.Title)'..."
+    Start-AZAsync -Work $script:drvCatalogDownloadWork -ArgumentList @($it.Cat.UpdateId, $dest) -OnDone {
+        param($r)
+        $f = $script:drvFlow
+        $files = @($r | Where-Object { $_ })
+        $allOk = ($files.Count -gt 0) -and (@($files | Where-Object { -not $_.DigestOk -or $_.Signature -ne 'Valid' }).Count -eq 0)
+        $cab = $files | Where-Object { $_.Name -like '*.cab' } | Select-Object -First 1
+        if (-not $allOk -or -not $cab) {
+            Update-Status "   FALHA: pacote sem hash/assinatura válidos ou sem .cab. NÃO foi instalado."
+            $f.Fail++; $f.Idx++; Step-AZDriverFlowCat; return
+        }
+        Update-Status "   pacote verificado (hash e assinatura da Microsoft OK). Instalando com o pnputil..."
+        Set-AZProgress (100.0 * ($f.Idx + 0.5) / @($f.Items).Count) "Catálogo: instalando $($f.Items[$f.Idx].Name) ($($f.Idx + 1) de $(@($f.Items).Count))" $false $true (100.0 * ($f.Idx + 1) / @($f.Items).Count)
+        Start-AZAsync -Work $script:drvPnpInstallWork -ArgumentList @($cab.Path) -OnDone {
+            param($r2)
+            $f = $script:drvFlow; $p = @($r2)[0]
+            foreach ($l in ("$($p.Output)" -split "`r?`n")) { if ($l.Trim()) { Update-Status "   pnputil: $l" } }
+            if ($p.Reboot) { $f.Reboot = $true }
+            if ($p.Ok) { $f.Ok++ } else { $f.Fail++; Update-Status "   FALHA: pnputil terminou com código $($p.Code)." }
+            $f.Idx++; Step-AZDriverFlowCat
+        } -OnError { param($m) $f = $script:drvFlow; Update-Status "   FALHA ao instalar: $m"; $f.Fail++; $f.Idx++; Step-AZDriverFlowCat }
+    } -OnError { param($m) $f = $script:drvFlow; Update-Status "   FALHA no download: $m"; $f.Fail++; $f.Idx++; Step-AZDriverFlowCat }
+}
+
+function Complete-AZDriverFlow {
+    $f = $script:drvFlow; $script:drvFlow = $null
+    if ($f.Reboot) { $script:rebootRequired = $true }
+    $failed = ($f.Fail -gt 0)
+    Set-AZProgress 100 $(if ($failed) { "Drivers: concluído com falhas" } else { "Drivers: concluído" }) $failed
+    $txt = "Drivers instalados: $($f.Ok). Com falha: $($f.Fail).$(if ($f.Reboot) { ' É necessário REINICIAR o computador.' })"
+    Update-Status "Drivers: $txt"
+    Play-AZSound $(if ($failed) { "Error" } else { "Success" })
+    [System.Windows.Forms.MessageBox]::Show($form, $txt, "Drivers", "OK", $(if ($failed) { "Warning" } else { "Information" })) | Out-Null
+    $script:drvBtnScan.Enabled = $true; $script:drvBtnInstall.Enabled = $true
+    Start-AZDriverScan
+}
+
+function Update-AZVendorDrivers {
+    # Ferramenta oficial do fabricante, instalada pelo Chocolatey e executada em modo silencioso (roda como tarefa em segundo plano)
+    param([string]$Maker)
+    Ensure-ChocolateyIsInstalled | Out-Null
+    $choco = "$env:ProgramData\chocolatey\bin\choco.exe"
+    if ($Maker -eq 'HP') {
+        $find = { foreach ($root in @("$env:ProgramData\chocolatey\lib\hpimageassistant", 'C:\SWSetup', "$env:ProgramFiles\HP", "${env:ProgramFiles(x86)}\HP")) { if (Test-Path -LiteralPath $root) { $x = Get-ChildItem -LiteralPath $root -Recurse -Filter 'HPImageAssistant.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($x) { return $x.FullName } } } }
+        $exe = & $find
+        if (-not $exe) {
+            Update-Status "--> Instalando o HP Image Assistant (Chocolatey)..."
+            & $choco install hpimageassistant -y --no-progress 2>&1 | ForEach-Object { Update-Status "   $_" }
+            $exe = & $find
+        }
+        if (-not $exe) { throw "HP Image Assistant não encontrado após a instalação." }
+        $rep = Join-Path $env:ProgramData 'AZTools\hpia'; New-Item -Path $rep -ItemType Directory -Force | Out-Null
+        Update-Status "--> Analisando e instalando drivers com o HP Image Assistant (pode levar bastante tempo)..."
+        $r = Invoke-NativeCapture -FilePath $exe -Arguments @('/Operation:Analyze', '/Action:Install', '/Category:Drivers', '/Selection:All', '/Silent', '/Noninteractive', "/ReportFolder:$rep", "/SoftpaqDownloadFolder:$rep\dl") -TimeoutSec 5400
+        foreach ($l in (@($r.Lines) + @($r.ErrLines))) { if ("$l".Trim()) { Update-Status "   hpia: $l" } }
+        switch ($r.ExitCode) {
+            0     { Update-Status "HP Image Assistant: drivers instalados." }
+            256   { Update-Status "HP Image Assistant: nenhuma atualização de driver pendente para este modelo." }
+            3010  { Update-Status "HP Image Assistant: drivers instalados. É necessário REINICIAR."; $script:rebootRequired = $true }
+            default { throw "HP Image Assistant terminou com o código $($r.ExitCode). Relatórios em $rep." }
+        }
+    }
+    elseif ($Maker -eq 'Dell') {
+        $exe = "$env:ProgramFiles\Dell\CommandUpdate\dcu-cli.exe"
+        if (-not (Test-Path -LiteralPath $exe)) {
+            Update-Status "--> Instalando o Dell Command | Update (Chocolatey)..."
+            & $choco install dellcommandupdate -y --no-progress 2>&1 | ForEach-Object { Update-Status "   $_" }
+        }
+        if (-not (Test-Path -LiteralPath $exe)) { throw "Dell Command | Update (dcu-cli.exe) não encontrado após a instalação." }
+        $log = Join-Path $env:ProgramData 'AZTools\dcu.log'; New-Item -Path (Split-Path $log) -ItemType Directory -Force | Out-Null
+        Update-Status "--> Aplicando atualizações com o Dell Command | Update (pode levar bastante tempo)..."
+        $r = Invoke-NativeCapture -FilePath $exe -Arguments @('/applyUpdates', '-silent', '-reboot=disable', "-outputLog=$log") -TimeoutSec 5400
+        foreach ($l in (@($r.Lines) + @($r.ErrLines))) { if ("$l".Trim()) { Update-Status "   dcu: $l" } }
+        switch ($r.ExitCode) {
+            0 { Update-Status "Dell Command | Update: atualizações aplicadas." }
+            1 { Update-Status "Dell Command | Update: atualizações aplicadas. É necessário REINICIAR."; $script:rebootRequired = $true }
+            500 { Update-Status "Dell Command | Update: nenhuma atualização aplicável." }
+            default { throw "Dell Command | Update terminou com o código $($r.ExitCode). Log em $log." }
+        }
+    }
+    else { throw "Sem ferramenta automática para o fabricante '$Maker'." }
+}
+
+function Start-AZVendorDriverUpdate {
+    $mf = "$($script:drvMachine.Manufacturer)"
+    $maker = if ($mf -match 'HP|Hewlett') { 'HP' } elseif ($mf -match 'Dell') { 'Dell' } else { '' }
+    if (-not $maker) {
+        [System.Windows.Forms.MessageBox]::Show($form, "Não há ferramenta automática de fabricante para '$mf'.`n`nUse 'Escanear e verificar' + 'Instalar selecionados' (Windows Update e Catálogo da Microsoft) ou 'Site do fabricante'.", "Drivers", "OK", "Information") | Out-Null; return
+    }
+    $tool = if ($maker -eq 'HP') { 'HP Image Assistant' } else { 'Dell Command | Update' }
+    if (-not (Confirm-Action "Atualizar os drivers pelo fabricante usando o $tool?`n`nO AZTools instala a ferramenta oficial pelo Chocolatey (se faltar), analisa este computador e instala os drivers recomendados em modo silencioso. Pode levar vários minutos e pedir reinício.`n`nAcompanhe e cancele no painel de execuções." "Drivers pelo fabricante")) { return }
+    $tasks = [System.Collections.ArrayList]::new()
+    [void]$tasks.Add(@{ Name = "Drivers pelo fabricante ($tool)"; Definition = [scriptblock]::Create("Update-AZVendorDrivers -Maker '$maker'") })
+    Start-Execution -CustomTasks $tasks -Title "Drivers: $tool"
 }
 
 function Show-AZDriverVendor {
@@ -425,25 +663,26 @@ function Build-AZDriversTab {
     $script:drvBtnScan = New-AZUiButton "Escanear e verificar" 10 38 170
     $script:drvBtnInstall = New-AZUiButton "Instalar selecionados" 188 38 170
     $bCat = New-AZUiButton "Catálogo Microsoft..." 366 38 170
-    $bVendor = New-AZUiButton "Site do fabricante" 544 38 170
-    $bCsv = New-AZUiButton "Exportar CSV" 722 38 130
-    foreach ($b in @($script:drvBtnScan, $script:drvBtnInstall, $bCat, $bVendor, $bCsv)) { $b.Height = 30 }
+    $bVendor = New-AZUiButton "Site do fabricante" 544 38 150
+    $bCsv = New-AZUiButton "Exportar CSV" 702 38 120
+    $bOem = New-AZUiButton "Atualizar pelo fabricante" 830 38 200
+    foreach ($b in @($script:drvBtnScan, $script:drvBtnInstall, $bCat, $bVendor, $bCsv, $bOem)) { $b.Height = 30 }
     $script:drvHideMs = New-Object System.Windows.Forms.CheckBox; $script:drvHideMs.Text = "Ocultar drivers genéricos da Microsoft"; $script:drvHideMs.Checked = $true
     $script:drvHideMs.Location = New-Object System.Drawing.Point(10, 76); $script:drvHideMs.Width = 280
     $script:drvOnlyUpd = New-Object System.Windows.Forms.CheckBox; $script:drvOnlyUpd.Text = "Mostrar só com atualização disponível"
     $script:drvOnlyUpd.Location = New-Object System.Drawing.Point(300, 76); $script:drvOnlyUpd.Width = 280
-    $top.Controls.AddRange(@($script:drvMachineLabel, $script:drvBtnScan, $script:drvBtnInstall, $bCat, $bVendor, $bCsv, $script:drvHideMs, $script:drvOnlyUpd))
+    $top.Controls.AddRange(@($script:drvMachineLabel, $script:drvBtnScan, $script:drvBtnInstall, $bCat, $bVendor, $bCsv, $bOem, $script:drvHideMs, $script:drvOnlyUpd))
 
     $script:drvSummary = New-Object System.Windows.Forms.Label; $script:drvSummary.Dock = "Bottom"; $script:drvSummary.Height = 40; $script:drvSummary.TextAlign = "MiddleLeft"
     $script:drvSummary.Padding = New-Object System.Windows.Forms.Padding(8, 0, 0, 0)
-    $script:drvSummary.Text = "Clique em 'Escanear e verificar'. Fontes: Windows Update e Catálogo do Microsoft Update; para chip/fabricante use 'Site do fabricante'."
+    $script:drvSummary.Text = "Clique em 'Escanear e verificar': busca no Windows Update e, automaticamente, no Catálogo da Microsoft por hardware. Marque e use 'Instalar selecionados' (baixa, confere e instala). HP/Dell: 'Atualizar pelo fabricante'."
 
     $lv = New-Object System.Windows.Forms.ListView
     $lv.Dock = "Fill"; $lv.View = "Details"; $lv.FullRowSelect = $true; $lv.CheckBoxes = $true; $lv.HideSelection = $false; $lv.GridLines = $true
     foreach ($c in @(@('Dispositivo', 270), @('Classe', 100), @('Fabricante', 160), @('Versão atual', 110), @('Data atual', 80), @('Versão nova', 110), @('Data nova', 80), @('Idade', 55), @('Status', 360))) { [void]$lv.Columns.Add($c[0], $c[1]) }
     $script:drvList = $lv
     # so quem tem atualizacao disponivel pode ser marcado
-    $lv.Add_ItemCheck({ param($s, $e) $it = $s.Items[$e.Index]; if ($e.NewValue -eq [System.Windows.Forms.CheckState]::Checked -and -not $it.Tag.Update) { $e.NewValue = [System.Windows.Forms.CheckState]::Unchecked } })
+    $lv.Add_ItemCheck({ param($s, $e) $it = $s.Items[$e.Index]; if ($e.NewValue -eq [System.Windows.Forms.CheckState]::Checked -and -not ($it.Tag.Update -or $it.Tag.Cat)) { $e.NewValue = [System.Windows.Forms.CheckState]::Unchecked } })
     $lv.Add_DoubleClick({ Show-AZDriverVendor })
     $page.Controls.Add($lv); $page.Controls.Add($script:drvSummary); $page.Controls.Add($top)
 
@@ -452,6 +691,7 @@ function Build-AZDriversTab {
     $bCat.Add_Click({ Show-AZDriverCatalog })
     $bVendor.Add_Click({ Show-AZDriverVendor })
     $bCsv.Add_Click({ Export-AZDriversCsv })
+    $bOem.Add_Click({ Start-AZVendorDriverUpdate })
     $script:drvHideMs.Add_CheckedChanged({ Update-AZDriversList })
     $script:drvOnlyUpd.Add_CheckedChanged({ Update-AZDriversList })
     Apply-DarkTheme -Control $page

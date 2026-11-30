@@ -1444,7 +1444,8 @@ $script:uiBusyDepth = 0; $script:pumpUi = $false; $script:uiBusyPrev = @()
 function Enter-AZUiBusy {
     $script:uiBusyDepth++
     if ($script:uiBusyDepth -eq 1) {
-        $script:pumpUi = $true
+        $script:pumpUi = $true; $script:uiCancel = $false
+        if ($script:progCancelButton) { $script:progCancelButton.Enabled = $true }
         $script:uiBusyPrev = @(@($tabControl, $runAllButton, $runCurrentTabButton) | Where-Object { $_ } | ForEach-Object { ,@($_, $_.Enabled) })
         foreach ($c in $script:uiBusyPrev) { try { $c[0].Enabled = $false } catch { } }
     }
@@ -1452,7 +1453,8 @@ function Enter-AZUiBusy {
 function Exit-AZUiBusy {
     $script:uiBusyDepth = [math]::Max(0, $script:uiBusyDepth - 1)
     if ($script:uiBusyDepth -eq 0) {
-        $script:pumpUi = $false
+        $script:pumpUi = $false; $script:uiCancel = $false
+        if ($script:progCancelButton) { $script:progCancelButton.Enabled = (Test-AZRunsActive) }
         foreach ($c in $script:uiBusyPrev) { try { $c[0].Enabled = $c[1] } catch { } }
         $script:uiBusyPrev = @()
     }
@@ -1658,25 +1660,113 @@ function Update-AZRunPercent($run) {
     $run.StageText = "Tarefa $($run.Idx) de ${tot}: $($run.TaskName)$sub"
 }
 
+# --- Historico de duracao por tarefa (base da previsao de termino) ---
+$script:taskTimes = $null
+$script:uiCancel = $false; $script:uiCancelledNow = $false
+function Get-AZTaskTimes {
+    if ($null -eq $script:taskTimes) {
+        $script:taskTimes = @{}
+        $c = Get-AZCache 'taskTimes'
+        if ($c -and $c.Data) { foreach ($p in $c.Data.PSObject.Properties) { try { $script:taskTimes[$p.Name] = [double]$p.Value } catch { } } }
+    }
+    return $script:taskTimes
+}
+
+function Add-AZTaskTime([string]$Name, [double]$Seconds) {
+    # media movel: a duracao mais recente pesa 40%
+    if (-not $Name -or $Seconds -lt 1) { return }
+    $t = Get-AZTaskTimes
+    $t[$Name] = if ($t.ContainsKey($Name)) { [math]::Round(0.6 * $t[$Name] + 0.4 * $Seconds, 1) } else { [math]::Round($Seconds, 1) }
+    Set-AZCache 'taskTimes' $t
+}
+
+function Format-AZDuration([double]$Sec) {
+    if ($Sec -lt 60) { return "{0} s" -f ([int]([math]::Ceiling($Sec / 5.0)) * 5) }
+    $m = [int][math]::Round($Sec / 60)
+    if ($m -lt 60) { return "$m min" }
+    return "{0} h {1:00} min" -f [int][math]::Floor($m / 60), ($m % 60)
+}
+
+function Get-AZRunEta($run) {
+    # segundos restantes, ou $null enquanto nao ha base para calcular. Usa o historico de cada tarefa;
+    # sem historico, extrapola pelo andamento ja feito.
+    if ($run.Done) { return 0 }
+    $hist = Get-AZTaskTimes
+    $names = @($run.TaskNames); $tot = $names.Count
+    if ($run.Idx -ge 1 -and $tot -gt 0) {
+        $curIdx = [math]::Min($tot, [math]::Max(1, $run.Idx))
+        $known = @($names | Where-Object { $hist.ContainsKey($_) } | ForEach-Object { $hist[$_] })
+        $avg = if ($known.Count -gt 0) { ($known | Measure-Object -Average).Average } else { $null }
+        $rem = 0.0; $ok = $true
+        $cn = $names[$curIdx - 1]; $te = if ($run.TaskSw) { $run.TaskSw.Elapsed.TotalSeconds } else { 0 }
+        if ($run.Sub -gt 3) { $rem += $te * (100 - $run.Sub) / $run.Sub }
+        elseif ($hist.ContainsKey($cn)) { $rem += [math]::Max($hist[$cn] - $te, [math]::Min(10, $hist[$cn] * 0.15)) }
+        elseif ($null -ne $avg) { $rem += [math]::Max($avg - $te, 5) }
+        else { $ok = $false }
+        for ($i = $curIdx; $i -lt $tot; $i++) {
+            if ($hist.ContainsKey($names[$i])) { $rem += $hist[$names[$i]] } elseif ($null -ne $avg) { $rem += $avg } else { $ok = $false }
+        }
+        if ($ok) { return $rem }
+    }
+    $elapsed = $run.Sw.Elapsed.TotalSeconds
+    if ($run.Percent -ge 5 -and $elapsed -ge 10) { return ($elapsed * (100 - $run.Percent) / $run.Percent) }
+    return $null
+}
+
+function Cancel-AZRun($run) {
+    if (-not $run -or $run.Done) { return }
+    Stop-AZRun $run
+    $run.Done = $true; $run.DoneAt = Get-Date; $run.Failed = $true; $run.Sw.Stop(); $run.StageText = "Cancelada pelo usuário"; $run.StateText = "Cancelada"; $run.EtaText = ""
+    Update-Status "Execução '$($run.Title)' cancelada pelo usuário."
+    if (-not (Test-AZRunsActive)) { Set-AZProgress 100 "Cancelada" $true; $script:uiBeat.Activity = "" }
+    Update-AZRunsUi
+}
+
+function Request-AZCancel {
+    # botao "Cancelar" ao lado da barra de progresso (e na lista Execucoes)
+    if ($script:pumpUi) {
+        if (Confirm-Action "Cancelar a tarefa em andamento?`n`nEla é interrompida no próximo ponto seguro." "Cancelar") { Update-Status "Cancelamento solicitado..."; $script:uiCancel = $true }   # o aviso vem ANTES da bandeira (senao o proprio aviso consome o cancelamento)
+        return
+    }
+    $active = @($script:runs | Where-Object { -not $_.Done })
+    if ($active.Count -eq 0) { return }
+    $sel = $script:runsList.SelectedItems | Select-Object -First 1
+    $target = if ($sel) { $active | Where-Object { $_.Id -eq $sel.Tag } | Select-Object -First 1 } else { $null }
+    if (-not $target -and $active.Count -eq 1) { $target = $active[0] }
+    if ($target) {
+        if (Confirm-Action "Cancelar a execução '$($target.Title)'?`n`nA tarefa em andamento é interrompida (um programa externo já iniciado, como um instalador, pode terminar sozinho)." "Cancelar execução") { Cancel-AZRun $target }
+    } else {
+        if (Confirm-Action "Cancelar TODAS as $($active.Count) execuções em andamento?`n`n(Para cancelar só uma, selecione-a na lista Execuções.)" "Cancelar execuções") { foreach ($r in $active) { Cancel-AZRun $r } }
+    }
+}
+
 function Update-AZRunsUi {
-    # lista de execucoes + barra geral (media das execucoes ativas)
+    # lista de execucoes + barra geral (media das execucoes ativas) + previsao de termino
+    $maxEta = $null; $anyUnknown = $false
     foreach ($r in @($script:runs)) {
         if (-not $r.Item) { continue }
         $el = $r.Sw.Elapsed
         $t = if ($el.TotalHours -ge 1) { $el.ToString('hh\:mm\:ss') } else { $el.ToString('mm\:ss') }
+        if ($r.Done) { $r.EtaText = "" }
+        else {
+            $e = Get-AZRunEta $r
+            if ($null -eq $e) { $r.EtaText = "calculando..."; $anyUnknown = $true } else { $r.EtaText = "~$(Format-AZDuration $e)"; if ($null -eq $maxEta -or $e -gt $maxEta) { $maxEta = $e } }
+        }
         $si = $r.Item.SubItems
-        $si[1].Text = "$($r.StageText)"; $si[2].Text = "$([int][math]::Round($r.Percent))%"; $si[3].Text = $t; $si[4].Text = "$($r.StateText)"
+        $si[1].Text = "$($r.StageText)"; $si[2].Text = "$([int][math]::Round($r.Percent))%"; $si[3].Text = $t; $si[4].Text = "$($r.EtaText)"; $si[5].Text = "$($r.StateText)"
     }
     $active = @($script:runs | Where-Object { -not $_.Done })
+    if ($script:progCancelButton) { $script:progCancelButton.Enabled = ($active.Count -gt 0 -or [bool]$script:pumpUi) }
     if ($active.Count -eq 0 -or $script:pumpUi) { return }
     $oldest = ($active | Sort-Object { $_.Sw.Elapsed } -Descending | Select-Object -First 1)
     $script:progTaskSw = $oldest.Sw
+    $etaCaption = if ($anyUnknown -or $null -eq $maxEta) { "calculando previsão" } else { "restam ~$(Format-AZDuration $maxEta)" }
     if ($active.Count -eq 1) {
         $r = $active[0]
-        Set-AZProgress $r.Percent "$($r.Title): $($r.StageText)" $false $true ($r.Base + $r.Span * ([math]::Min($r.Idx, $r.BgTotal) / [math]::Max(1, $r.BgTotal)))
+        Set-AZProgress $r.Percent "$($r.Title): $($r.StageText)  -  $etaCaption" $false $true ($r.Base + $r.Span * ([math]::Min($r.Idx, $r.BgTotal) / [math]::Max(1, $r.BgTotal)))
     } else {
         $avg = ($active | ForEach-Object { $_.Percent } | Measure-Object -Average).Average
-        Set-AZProgress $avg "$($active.Count) execuções em andamento (média de progresso)" $false $true 0
+        Set-AZProgress $avg "$($active.Count) execuções em andamento  -  $etaCaption" $false $true 0
     }
 }
 
@@ -1761,7 +1851,11 @@ function Update-Status($message) {
         }
     } catch { }   # janela fechando: nao deve derrubar a tarefa
     if ($script:logWriter) { try { $script:logWriter.WriteLine($logLine) } catch { } }
-    if ($script:pumpUi) { try { [System.Windows.Forms.Application]::DoEvents() } catch { } }   # repinta a janela/barra durante tarefas longas
+    if ($script:pumpUi) {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }   # repinta a janela/barra durante tarefas longas
+        # botao Cancelar: interrompe a tarefa da janela no proximo log
+        if ($script:uiCancel) { $script:uiCancel = $false; $script:uiCancelledNow = $true; throw "Cancelado pelo usuário." }
+    }
 }
 
 # --- Versao do AZTools: confere se ha versao nova publicada (a cada abertura) e atualiza ---
@@ -1971,6 +2065,7 @@ function Run-Task($description, $action) {
             }
         } catch {
             $script:taskResults[$description] = "FALHA"
+            if ($script:uiCancelledNow) { Update-Status "Tarefa '$description' cancelada pelo usuário."; throw }   # cancelamento pedido no botao: sem o dump de erro
             $errorMessage = "ERRO em '$description': $($_.Exception.Message.Trim())"
             Update-Status $errorMessage
             
@@ -6394,6 +6489,7 @@ function Start-Execution {
             } catch {
                 $script:interactiveFailed = $true
                 Set-AZProgress (100.0 * ($iIdx + 1) / $script:progTotalAll) "Falha em: $($task.Name)" $true
+                if ($script:uiCancelledNow) { $script:uiCancelledNow = $false; Update-Status "Execução cancelada pelo usuário."; Set-AZProgress (100.0 * ($iIdx + 1) / $script:progTotalAll) "Cancelada" $true; Play-AZSound "Error"; return }
                 if ($stopOnFail) {
                     Update-Status "Execução interrompida por falha em tarefa interativa."
                     Play-AZSound "Error"
@@ -6484,11 +6580,12 @@ function Start-Execution {
         Id = $script:runSeq; Title = $Title; Short = $short; Job = $job; Msgs = (New-Object System.Collections.Generic.Queue[string])
         Base = $runBase; Span = $runSpan; BgTotal = $backgroundTasksToRun.Count; Idx = 0; Sub = 0; TaskName = ""
         Sw = [System.Diagnostics.Stopwatch]::StartNew(); Percent = $runBase; StageText = "Iniciando..."; StateText = "Executando"
-        Failed = $false; Reboot = $false; Done = $false; DoneAt = $null; Item = $null
+        Failed = $false; Reboot = $false; Done = $false; DoneAt = $null; Item = $null; TaskSw = $null; EtaText = ""
+        TaskNames = @($backgroundTasksToRun | ForEach-Object { "$($_.Name)" })
         Locks = @(@($backgroundTasksToRun) | ForEach-Object { Get-AZTaskLocks $_ } | Select-Object -Unique)
     }
     $item = New-Object System.Windows.Forms.ListViewItem($Title)
-    foreach ($col in 1..4) { [void]$item.SubItems.Add("") }
+    foreach ($col in 1..5) { [void]$item.SubItems.Add("") }
     $item.Tag = $run.Id
     [void]$script:runsList.Items.Add($item); $run.Item = $item
     [void]$script:runs.Add($run); Set-AZRunsPanelHeight
@@ -7060,31 +7157,25 @@ $statusBox = New-Object System.Windows.Forms.TextBox; $statusBox.Multiline = $tr
 # Barra de progresso geral (percentual + tarefa atual), abaixo do log
 if ('AZProgressBar' -as [type]) {
     $script:progressBar = New-Object AZProgressBar
-    $script:progressBar.Dock = "Bottom"; $script:progressBar.Height = 24
+    $script:progressBar.Dock = "Fill"
     $script:progressBar.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
     $script:progressBar.Caption = "Pronto"
-    $statusGroup.Controls.Add($script:progressBar)
+    # barra + botao Cancelar na mesma linha (o cancelar vale para a execucao/tarefa em andamento)
+    $progRow = New-Object System.Windows.Forms.Panel; $progRow.Dock = "Bottom"; $progRow.Height = 26
+    $script:progCancelButton = New-Object System.Windows.Forms.Button; $script:progCancelButton.Text = "Cancelar"; $script:progCancelButton.Dock = "Right"; $script:progCancelButton.Width = 90; $script:progCancelButton.Enabled = $false
+    $script:progCancelButton.Add_Click({ Request-AZCancel })
+    $progRow.Controls.Add($script:progressBar); $progRow.Controls.Add($script:progCancelButton)
+    $statusGroup.Controls.Add($progRow)
 }
 # Painel "Execucoes": uma linha por execucao em andamento (varias podem rodar ao mesmo tempo; a janela fica livre)
 $script:runsPanel = New-Object System.Windows.Forms.Panel
 $script:runsPanel.Dock = "Top"; $script:runsPanel.Height = 0; $script:runsPanel.Visible = $false; $script:runsPanel.Name = "RunsPanel"
 $script:runsList = New-Object System.Windows.Forms.ListView
 $script:runsList.Dock = "Fill"; $script:runsList.View = "Details"; $script:runsList.FullRowSelect = $true; $script:runsList.HideSelection = $false; $script:runsList.MultiSelect = $false
-foreach ($c in @(@('Execução', 220), @('Etapa atual', 420), @('%', 50), @('Tempo', 65), @('Estado', 80))) { [void]$script:runsList.Columns.Add($c[0], $c[1]) }
+foreach ($c in @(@('Execução', 220), @('Etapa atual', 420), @('%', 50), @('Tempo', 65), @('Restante', 90), @('Estado', 80))) { [void]$script:runsList.Columns.Add($c[0], $c[1]) }
 $script:runsCancelButton = New-Object System.Windows.Forms.Button
 $script:runsCancelButton.Text = "Cancelar execução"; $script:runsCancelButton.Dock = "Right"; $script:runsCancelButton.Width = 140
-$script:runsCancelButton.Add_Click({
-    $sel = $script:runsList.SelectedItems | Select-Object -First 1
-    if (-not $sel) { Update-Status "Selecione uma execução na lista para cancelar."; return }
-    $run = $script:runs | Where-Object { $_.Id -eq $sel.Tag } | Select-Object -First 1
-    if (-not $run -or $run.Done) { return }
-    if (-not (Confirm-Action "Cancelar a execução '$($run.Title)'?`n`nA tarefa em andamento é interrompida (um programa externo já iniciado, como um instalador, pode terminar sozinho).")) { return }
-    Stop-AZRun $run
-    $run.Done = $true; $run.DoneAt = Get-Date; $run.Failed = $true; $run.Sw.Stop(); $run.StageText = "Cancelada pelo usuário"; $run.StateText = "Cancelada"
-    Update-Status "Execução '$($run.Title)' cancelada pelo usuário."
-    if (-not (Test-AZRunsActive)) { Set-AZProgress 100 "Concluído com falhas" $true; $script:uiBeat.Activity = "" }
-    Update-AZRunsUi
-})
+$script:runsCancelButton.Add_Click({ Request-AZCancel })
 $script:runsPanel.Controls.Add($script:runsList); $script:runsPanel.Controls.Add($script:runsCancelButton)
 $statusGroup.Controls.Add($script:runsPanel)
 
@@ -8717,12 +8808,13 @@ $script:progressTimer.Add_Tick({
             $msg = $run.Msgs.Dequeue()
             if ($msg.StartsWith("TASKSTART:")) {
                 $ps = $msg.Split(":", 4)
-                $run.Idx = [int]$ps[1]; $run.BgTotal = [int]$ps[2]; $run.TaskName = $ps[3]; $run.Sub = 0
+                $run.Idx = [int]$ps[1]; $run.BgTotal = [int]$ps[2]; $run.TaskName = $ps[3]; $run.Sub = 0; $run.TaskSw = [System.Diagnostics.Stopwatch]::StartNew()
                 Update-AZRunPercent $run
             }
             elseif ($msg.StartsWith("PROGRESS:")) {
                 $parts = $msg.Split(":")
                 $percent = [int]$parts[1]; $taskName = $parts[2]
+                if ($run.TaskName -and $run.TaskSw) { Add-AZTaskTime $run.TaskName $run.TaskSw.Elapsed.TotalSeconds }   # aprende a duracao da tarefa
                 $run.Sub = 0
                 $run.Percent = $run.Base + $run.Span * $percent / 100.0
                 $run.StageText = "Tarefa $([math]::Round($percent * $run.BgTotal / 100.0)) de $($run.BgTotal) concluída: $taskName"

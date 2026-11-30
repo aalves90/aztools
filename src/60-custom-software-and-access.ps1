@@ -1141,6 +1141,7 @@ function Start-Execution {
             } catch {
                 $script:interactiveFailed = $true
                 Set-AZProgress (100.0 * ($iIdx + 1) / $script:progTotalAll) "Falha em: $($task.Name)" $true
+                if ($script:uiCancelledNow) { $script:uiCancelledNow = $false; Update-Status "Execução cancelada pelo usuário."; Set-AZProgress (100.0 * ($iIdx + 1) / $script:progTotalAll) "Cancelada" $true; Play-AZSound "Error"; return }
                 if ($stopOnFail) {
                     Update-Status "Execução interrompida por falha em tarefa interativa."
                     Play-AZSound "Error"
@@ -1231,11 +1232,12 @@ function Start-Execution {
         Id = $script:runSeq; Title = $Title; Short = $short; Job = $job; Msgs = (New-Object System.Collections.Generic.Queue[string])
         Base = $runBase; Span = $runSpan; BgTotal = $backgroundTasksToRun.Count; Idx = 0; Sub = 0; TaskName = ""
         Sw = [System.Diagnostics.Stopwatch]::StartNew(); Percent = $runBase; StageText = "Iniciando..."; StateText = "Executando"
-        Failed = $false; Reboot = $false; Done = $false; DoneAt = $null; Item = $null
+        Failed = $false; Reboot = $false; Done = $false; DoneAt = $null; Item = $null; TaskSw = $null; EtaText = ""
+        TaskNames = @($backgroundTasksToRun | ForEach-Object { "$($_.Name)" })
         Locks = @(@($backgroundTasksToRun) | ForEach-Object { Get-AZTaskLocks $_ } | Select-Object -Unique)
     }
     $item = New-Object System.Windows.Forms.ListViewItem($Title)
-    foreach ($col in 1..4) { [void]$item.SubItems.Add("") }
+    foreach ($col in 1..5) { [void]$item.SubItems.Add("") }
     $item.Tag = $run.Id
     [void]$script:runsList.Items.Add($item); $run.Item = $item
     [void]$script:runs.Add($run); Set-AZRunsPanelHeight

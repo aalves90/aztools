@@ -221,12 +221,13 @@ $script:progressTimer.Add_Tick({
             $msg = $run.Msgs.Dequeue()
             if ($msg.StartsWith("TASKSTART:")) {
                 $ps = $msg.Split(":", 4)
-                $run.Idx = [int]$ps[1]; $run.BgTotal = [int]$ps[2]; $run.TaskName = $ps[3]; $run.Sub = 0
+                $run.Idx = [int]$ps[1]; $run.BgTotal = [int]$ps[2]; $run.TaskName = $ps[3]; $run.Sub = 0; $run.TaskSw = [System.Diagnostics.Stopwatch]::StartNew()
                 Update-AZRunPercent $run
             }
             elseif ($msg.StartsWith("PROGRESS:")) {
                 $parts = $msg.Split(":")
                 $percent = [int]$parts[1]; $taskName = $parts[2]
+                if ($run.TaskName -and $run.TaskSw) { Add-AZTaskTime $run.TaskName $run.TaskSw.Elapsed.TotalSeconds }   # aprende a duracao da tarefa
                 $run.Sub = 0
                 $run.Percent = $run.Base + $run.Span * $percent / 100.0
                 $run.StageText = "Tarefa $([math]::Round($percent * $run.BgTotal / 100.0)) de $($run.BgTotal) concluída: $taskName"

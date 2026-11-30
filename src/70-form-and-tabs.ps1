@@ -433,31 +433,25 @@ $statusBox = New-Object System.Windows.Forms.TextBox; $statusBox.Multiline = $tr
 # Barra de progresso geral (percentual + tarefa atual), abaixo do log
 if ('AZProgressBar' -as [type]) {
     $script:progressBar = New-Object AZProgressBar
-    $script:progressBar.Dock = "Bottom"; $script:progressBar.Height = 24
+    $script:progressBar.Dock = "Fill"
     $script:progressBar.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
     $script:progressBar.Caption = "Pronto"
-    $statusGroup.Controls.Add($script:progressBar)
+    # barra + botao Cancelar na mesma linha (o cancelar vale para a execucao/tarefa em andamento)
+    $progRow = New-Object System.Windows.Forms.Panel; $progRow.Dock = "Bottom"; $progRow.Height = 26
+    $script:progCancelButton = New-Object System.Windows.Forms.Button; $script:progCancelButton.Text = "Cancelar"; $script:progCancelButton.Dock = "Right"; $script:progCancelButton.Width = 90; $script:progCancelButton.Enabled = $false
+    $script:progCancelButton.Add_Click({ Request-AZCancel })
+    $progRow.Controls.Add($script:progressBar); $progRow.Controls.Add($script:progCancelButton)
+    $statusGroup.Controls.Add($progRow)
 }
 # Painel "Execucoes": uma linha por execucao em andamento (varias podem rodar ao mesmo tempo; a janela fica livre)
 $script:runsPanel = New-Object System.Windows.Forms.Panel
 $script:runsPanel.Dock = "Top"; $script:runsPanel.Height = 0; $script:runsPanel.Visible = $false; $script:runsPanel.Name = "RunsPanel"
 $script:runsList = New-Object System.Windows.Forms.ListView
 $script:runsList.Dock = "Fill"; $script:runsList.View = "Details"; $script:runsList.FullRowSelect = $true; $script:runsList.HideSelection = $false; $script:runsList.MultiSelect = $false
-foreach ($c in @(@('Execução', 220), @('Etapa atual', 420), @('%', 50), @('Tempo', 65), @('Estado', 80))) { [void]$script:runsList.Columns.Add($c[0], $c[1]) }
+foreach ($c in @(@('Execução', 220), @('Etapa atual', 420), @('%', 50), @('Tempo', 65), @('Restante', 90), @('Estado', 80))) { [void]$script:runsList.Columns.Add($c[0], $c[1]) }
 $script:runsCancelButton = New-Object System.Windows.Forms.Button
 $script:runsCancelButton.Text = "Cancelar execução"; $script:runsCancelButton.Dock = "Right"; $script:runsCancelButton.Width = 140
-$script:runsCancelButton.Add_Click({
-    $sel = $script:runsList.SelectedItems | Select-Object -First 1
-    if (-not $sel) { Update-Status "Selecione uma execução na lista para cancelar."; return }
-    $run = $script:runs | Where-Object { $_.Id -eq $sel.Tag } | Select-Object -First 1
-    if (-not $run -or $run.Done) { return }
-    if (-not (Confirm-Action "Cancelar a execução '$($run.Title)'?`n`nA tarefa em andamento é interrompida (um programa externo já iniciado, como um instalador, pode terminar sozinho).")) { return }
-    Stop-AZRun $run
-    $run.Done = $true; $run.DoneAt = Get-Date; $run.Failed = $true; $run.Sw.Stop(); $run.StageText = "Cancelada pelo usuário"; $run.StateText = "Cancelada"
-    Update-Status "Execução '$($run.Title)' cancelada pelo usuário."
-    if (-not (Test-AZRunsActive)) { Set-AZProgress 100 "Concluído com falhas" $true; $script:uiBeat.Activity = "" }
-    Update-AZRunsUi
-})
+$script:runsCancelButton.Add_Click({ Request-AZCancel })
 $script:runsPanel.Controls.Add($script:runsList); $script:runsPanel.Controls.Add($script:runsCancelButton)
 $statusGroup.Controls.Add($script:runsPanel)
 

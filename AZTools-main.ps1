@@ -537,6 +537,26 @@ public class AZProgressBar : Control {
     }
 }
 
+// TabControl que pinta de novo, na cor do tema, a faixa das abas e a borda da pagina (o Windows deixava cinza-claro/branco nos temas escuros)
+public class AZTabControl : TabControl {
+    public Color StripColor = Color.FromArgb(45, 45, 48);
+    protected override void WndProc(ref Message m) {
+        base.WndProc(ref m);
+        // WM_PAINT (tela) e WM_PRINTCLIENT (captura/impressao da janela)
+        if ((m.Msg == 0x000F || m.Msg == 0x0318) && IsHandleCreated && TabCount > 0) {
+            try {
+                using (Graphics g = (m.Msg == 0x0318 && m.WParam != IntPtr.Zero) ? Graphics.FromHdc(m.WParam) : Graphics.FromHwnd(Handle))
+                using (Region r = new Region(ClientRectangle))
+                using (SolidBrush b = new SolidBrush(StripColor)) {
+                    for (int i = 0; i < TabCount; i++) r.Exclude(GetTabRect(i));
+                    r.Exclude(DisplayRectangle);
+                    g.FillRegion(b, r);
+                }
+            } catch { }
+        }
+    }
+}
+
 public class AZRunListBox : CheckedListBox {
     public Color BtnBack = Color.FromArgb(109, 0, 239);
     public Color BtnFore = Color.White;
@@ -1523,6 +1543,20 @@ if ($Control -is [System.Windows.Forms.Button]) {
                 if ($this.Name -eq "CleanNowButton") { $on = [System.Drawing.ColorTranslator]::FromHtml("#234f1e") } else { $on = $script:themeColors.Accent }
                 $this.BackColor = if ($this.Enabled) { $on } else { $script:themeColors.ControlBackground }
             })
+            # Botao desabilitado: o Windows desenha o texto num cinza fixo que some em temas escuros; redesenha com cor legivel do tema
+            if ($Control.GetType().Name -eq 'Button') {
+                $Control.Add_Paint({
+                    param($s, $pe)
+                    if ($s.Enabled -or ($s.Parent -and $s.Parent.Name -eq "TitleBarPanel")) { return }
+                    try {
+                        $c = $script:themeColors
+                        $mix = [System.Drawing.Color]::FromArgb([int](($c.Foreground.R * 0.6) + ($c.ControlBackground.R * 0.4)), [int](($c.Foreground.G * 0.6) + ($c.ControlBackground.G * 0.4)), [int](($c.Foreground.B * 0.6) + ($c.ControlBackground.B * 0.4)))
+                        $rect = $s.ClientRectangle; $rect.Inflate(-1, -1)
+                        $br = New-Object System.Drawing.SolidBrush($s.BackColor); $pe.Graphics.FillRectangle($br, $rect); $br.Dispose()
+                        [System.Windows.Forms.TextRenderer]::DrawText($pe.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $mix, ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis))
+                    } catch { }
+                })
+            }
         }
     }
     elseif ($Control -is [System.Windows.Forms.TextBox]) {
@@ -1543,6 +1577,7 @@ if ($Control -is [System.Windows.Forms.Button]) {
         $Control.ForeColor = $script:themeColors.Foreground
     }
     elseif ($Control -is [System.Windows.Forms.TabControl]) {
+        if ($Control.GetType().Name -eq 'AZTabControl') { $Control.StripColor = $script:themeColors.FormBackground; $Control.Invalidate() }
         foreach ($tabPage in $Control.TabPages) {
             Apply-DarkTheme -Control $tabPage
         }
@@ -6941,7 +6976,7 @@ Enable-FormDragging -Control $titleBar -Form $form
 Enable-FormDragging -Control $titleLabel -Form $form
 
 # --- Criacao das Abas ---
-$tabControl = New-Object System.Windows.Forms.TabControl
+$tabControl = if ('AZTabControl' -as [type]) { New-Object AZTabControl } else { New-Object System.Windows.Forms.TabControl }
 $tabControl.Multiline = $true
 # Desenho manual das abas (usado apenas no layout "Abas Laterais": texto na horizontal, cores do tema)
 $tabControl.Add_DrawItem({

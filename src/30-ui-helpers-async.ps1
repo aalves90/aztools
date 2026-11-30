@@ -332,6 +332,20 @@ if ($Control -is [System.Windows.Forms.Button]) {
                 if ($this.Name -eq "CleanNowButton") { $on = [System.Drawing.ColorTranslator]::FromHtml("#234f1e") } else { $on = $script:themeColors.Accent }
                 $this.BackColor = if ($this.Enabled) { $on } else { $script:themeColors.ControlBackground }
             })
+            # Botao desabilitado: o Windows desenha o texto num cinza fixo que some em temas escuros; redesenha com cor legivel do tema
+            if ($Control.GetType().Name -eq 'Button') {
+                $Control.Add_Paint({
+                    param($s, $pe)
+                    if ($s.Enabled -or ($s.Parent -and $s.Parent.Name -eq "TitleBarPanel")) { return }
+                    try {
+                        $c = $script:themeColors
+                        $mix = [System.Drawing.Color]::FromArgb([int](($c.Foreground.R * 0.6) + ($c.ControlBackground.R * 0.4)), [int](($c.Foreground.G * 0.6) + ($c.ControlBackground.G * 0.4)), [int](($c.Foreground.B * 0.6) + ($c.ControlBackground.B * 0.4)))
+                        $rect = $s.ClientRectangle; $rect.Inflate(-1, -1)
+                        $br = New-Object System.Drawing.SolidBrush($s.BackColor); $pe.Graphics.FillRectangle($br, $rect); $br.Dispose()
+                        [System.Windows.Forms.TextRenderer]::DrawText($pe.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $mix, ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis))
+                    } catch { }
+                })
+            }
         }
     }
     elseif ($Control -is [System.Windows.Forms.TextBox]) {
@@ -352,6 +366,7 @@ if ($Control -is [System.Windows.Forms.Button]) {
         $Control.ForeColor = $script:themeColors.Foreground
     }
     elseif ($Control -is [System.Windows.Forms.TabControl]) {
+        if ($Control.GetType().Name -eq 'AZTabControl') { $Control.StripColor = $script:themeColors.FormBackground; $Control.Invalidate() }
         foreach ($tabPage in $Control.TabPages) {
             Apply-DarkTheme -Control $tabPage
         }

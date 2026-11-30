@@ -103,7 +103,7 @@ Enable-FormDragging -Control $titleBar -Form $form
 Enable-FormDragging -Control $titleLabel -Form $form
 
 # --- Criacao das Abas ---
-$tabControl = New-Object System.Windows.Forms.TabControl
+$tabControl = if ('AZTabControl' -as [type]) { New-Object AZTabControl } else { New-Object System.Windows.Forms.TabControl }
 $tabControl.Multiline = $true
 # Desenho manual das abas (usado apenas no layout "Abas Laterais": texto na horizontal, cores do tema)
 $tabControl.Add_DrawItem({

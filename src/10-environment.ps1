@@ -172,6 +172,26 @@ public class AZProgressBar : Control {
     }
 }
 
+// TabControl que pinta de novo, na cor do tema, a faixa das abas e a borda da pagina (o Windows deixava cinza-claro/branco nos temas escuros)
+public class AZTabControl : TabControl {
+    public Color StripColor = Color.FromArgb(45, 45, 48);
+    protected override void WndProc(ref Message m) {
+        base.WndProc(ref m);
+        // WM_PAINT (tela) e WM_PRINTCLIENT (captura/impressao da janela)
+        if ((m.Msg == 0x000F || m.Msg == 0x0318) && IsHandleCreated && TabCount > 0) {
+            try {
+                using (Graphics g = (m.Msg == 0x0318 && m.WParam != IntPtr.Zero) ? Graphics.FromHdc(m.WParam) : Graphics.FromHwnd(Handle))
+                using (Region r = new Region(ClientRectangle))
+                using (SolidBrush b = new SolidBrush(StripColor)) {
+                    for (int i = 0; i < TabCount; i++) r.Exclude(GetTabRect(i));
+                    r.Exclude(DisplayRectangle);
+                    g.FillRegion(b, r);
+                }
+            } catch { }
+        }
+    }
+}
+
 public class AZRunListBox : CheckedListBox {
     public Color BtnBack = Color.FromArgb(109, 0, 239);
     public Color BtnFore = Color.White;

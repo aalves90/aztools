@@ -4714,17 +4714,23 @@ function Apply-BloatwareActions {
     $panel.AnalyzeButton.Enabled = $true
 }
 
-function Analyze-RegistryIssues {
-    $analyzeRegButton.Enabled = $false
-    $backupRegButton.Enabled   = $false
-    $cleanRegButton.Enabled    = $false
-    $regCleanerListView.Items.Clear()
+# As tres operacoes de registro (analisar / backup / limpar) rodam em SEGUNDO PLANO (outro runspace):
+# a janela continua livre para navegar e executar outras coisas enquanto elas trabalham.
+$script:regBusy = $false
+$script:regQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$script:regQueueTimer = New-Object System.Windows.Forms.Timer; $script:regQueueTimer.Interval = 300
+$script:regQueueTimer.Add_Tick({ $m = $null; while ($script:regQueue.TryDequeue([ref]$m)) { Update-Status $m } })
 
-    Run-Task "Analisando Problemas no Registro" {
-        $res = [System.Collections.Generic.List[object]]::new()
-        $regCleanerListView.BeginUpdate()
+function Set-AZRegBusy([bool]$Busy) {
+    $script:regBusy = $Busy
+    if ($Busy) { $script:regQueueTimer.Start() }
+    else { $script:regQueueTimer.Stop(); $m = $null; while ($script:regQueue.TryDequeue([ref]$m)) { Update-Status $m } }
+}
 
-        try {
+$script:regAnalyzeWork = {
+    function Update-Status($m) { }
+    $res = [System.Collections.Generic.List[object]]::new()
+    $protectedCount = 0
             # --- 1. Desinstaladores Orfaos ---
             $uninst = @(
                 "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -5044,74 +5050,97 @@ function Analyze-RegistryIssues {
                     Update-Status " ... Info: $protectedCount chaves de sistema protegidas foram ignoradas por segurança."
                 }
             }
+    @{ Issues = @($res.ToArray()); Protected = $protectedCount }
+}
 
-            # --- POPULA A LISTA NA UI ---
-            $i = 1
-            foreach ($issue in $res) {
-                $item = New-Object System.Windows.Forms.ListViewItem($i.ToString())
-                $item.SubItems.Add($issue.Type)          | Out-Null
-                $item.SubItems.Add($issue.DisplayPath)   | Out-Null
-                $item.SubItems.Add($issue.Location)      | Out-Null
-                $item.Tag = $issue.Tag
-                $item.Checked = $true
-                $regCleanerListView.Items.Add($item) | Out-Null
-                $i++
-            }
-        } finally {
-            $regCleanerListView.EndUpdate()
-            $regCleanerListView.AutoResizeColumns(1)
-        }
-
-        if ($regCleanerListView.Items.Count -gt 0) {
-            $backupRegButton.Enabled = $true
-            $cleanRegButton.Enabled  = $true
-        } else {
-             # Desabilita se a lista estiver vazia
-            $backupRegButton.Enabled = $false
-            $cleanRegButton.Enabled  = $false
-        }
-
-        $analyzeRegButton.Enabled = $true
+function Analyze-RegistryIssues {
+    if ($script:regBusy) { Update-Status "AVISO: já existe uma operação de registro em andamento (segundo plano). Aguarde terminar."; return }
+    Set-AZRegBusy $true
+    $analyzeRegButton.Enabled = $false
+    $backupRegButton.Enabled  = $false
+    $cleanRegButton.Enabled   = $false
+    $regCleanerListView.Items.Clear()
+    $regCleanerSummaryLabel.Text = "Analisando o registro em segundo plano..."
+    Update-Status "Registro: análise iniciada em segundo plano (varre milhares de chaves; você pode continuar usando o programa)."
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Start-AZAsync -Work $script:regAnalyzeWork -OnDone {
+        param($r)
+        try {
+            $out = @($r | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('Issues') }) | Select-Object -Last 1
+            $regCleanerListView.BeginUpdate()
+            try {
+                $i = 1
+                foreach ($issue in @($out.Issues)) {
+                    $item = New-Object System.Windows.Forms.ListViewItem($i.ToString())
+                    $item.SubItems.Add($issue.Type)        | Out-Null
+                    $item.SubItems.Add($issue.DisplayPath) | Out-Null
+                    $item.SubItems.Add($issue.Location)    | Out-Null
+                    $item.Tag = $issue.Tag
+                    $item.Checked = $true
+                    $regCleanerListView.Items.Add($item) | Out-Null
+                    $i++
+                }
+            } finally { $regCleanerListView.EndUpdate(); $regCleanerListView.AutoResizeColumns(1) }
+            if ($out.Protected -gt 0) { Update-Status " ... Info: $($out.Protected) chaves de sistema protegidas foram ignoradas por segurança." }
+            Update-Status "Registro: análise concluída em $([int]$sw.Elapsed.TotalSeconds) s — $($regCleanerListView.Items.Count) item(ns) encontrado(s)."
+        } catch { Update-Status "ERRO ao mostrar o resultado da análise do registro: $($_.Exception.Message)" }
+        Set-AZRegBusy $false
+        $has = ($regCleanerListView.Items.Count -gt 0)
+        $backupRegButton.Enabled = $has; $cleanRegButton.Enabled = $has; $analyzeRegButton.Enabled = $true
         $regCleanerSummaryLabel.Text = "Total de itens selecionados: $($regCleanerListView.CheckedItems.Count)"
+    } -OnError {
+        param($m)
+        Update-Status "ERRO na análise do registro: $m"
+        Set-AZRegBusy $false
+        $analyzeRegButton.Enabled = $true
+        $regCleanerSummaryLabel.Text = "Falha na análise do registro."
     }
+}
+$script:regBackupWork = {
+    param($file, $keys)
+    "Windows Registry Editor Version 5.00`r`n" | Out-File -FilePath $file -Encoding Unicode
+    $n = 0
+    foreach ($key in $keys) {
+        $keyPath = $key.Replace("HKEY_CURRENT_USER", "HKCU").Replace("HKEY_LOCAL_MACHINE", "HKLM").Replace("Microsoft.PowerShell.Core\Registry::", "")
+        $tmp = Join-Path $env:TEMP ("reg_temp_{0}.reg" -f [guid]::NewGuid().ToString('N'))
+        Start-Process reg -ArgumentList "export `"$keyPath`" `"$tmp`" /y" -Wait -NoNewWindow
+        if (Test-Path -LiteralPath $tmp) {
+            Get-Content $tmp | Select-Object -Skip 2 | Add-Content -Path $file -Encoding Unicode
+            Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+            $n++
+        }
+    }
+    @{ Exported = $n; Total = @($keys).Count; File = $file }
 }
 
 function Backup-SelectedRegistryIssues {
+    if ($script:regBusy) { Update-Status "AVISO: já existe uma operação de registro em andamento (segundo plano). Aguarde terminar."; return }
     $items = $regCleanerListView.CheckedItems
-    if ($items.Count -eq 0) {
-        return
-    }
-    
+    if ($items.Count -eq 0) { return }
+
     $dlg = New-Object System.Windows.Forms.SaveFileDialog
     $dlg.Filter = "Arquivo de Registro (*.reg)|*.reg"
     $dlg.FileName = "AZTools_RegBackup_$(Get-Date -f 'yyyy-MM-dd_HHmmss').reg"
-    
-    if ($dlg.ShowDialog() -ne "OK") {
-        return
-    }
-    
+    if ($dlg.ShowDialog() -ne "OK") { return }
+
     $file = $dlg.FileName
-    Run-Task "Backup de Chaves do Registro" {
-        $keys = $items | ForEach-Object {
-            if ($_.Tag -is [string]) {
-                $_.Tag
-            } elseif ($_.Tag -is [hashtable]) {
-                $_.Tag.Path
-            }
-        } | Select -Unique
-        
-        "Windows Registry Editor Version 5.00`r`n" | Out-File -FilePath $file -Encoding Unicode
-        
-        foreach ($key in $keys) {
-            $keyPath = $key.Replace("HKEY_CURRENT_USER", "HKCU").Replace("HKEY_LOCAL_MACHINE", "HKLM").Replace("Microsoft.PowerShell.Core\Registry::", "")
-            $tmp = "$env:TEMP\reg_temp.reg"
-            Start-Process reg -ArgumentList "export `"$keyPath`" `"$tmp`" /y" -Wait -NoNewWindow
-            Get-Content $tmp | Select-Object -Skip 2 | Add-Content -Path $file -Encoding Unicode
-            Remove-Item $tmp -Force -EA SilentlyContinue
-        }
+    $keys = @($items | ForEach-Object { if ($_.Tag -is [string]) { $_.Tag } elseif ($_.Tag -is [hashtable]) { $_.Tag.Path } } | Select-Object -Unique)
+    Set-AZRegBusy $true
+    $analyzeRegButton.Enabled = $false; $backupRegButton.Enabled = $false; $cleanRegButton.Enabled = $false
+    Update-Status "Registro: backup de $($keys.Count) chave(s) iniciado em segundo plano..."
+    Start-AZAsync -Work $script:regBackupWork -ArgumentList @($file, $keys) -OnDone {
+        param($r)
+        $o = @($r | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('Exported') }) | Select-Object -Last 1
+        Update-Status "Registro: backup concluído ($($o.Exported) de $($o.Total) chave(s)) em '$($o.File)'."
+        Set-AZRegBusy $false
+        $analyzeRegButton.Enabled = $true; $backupRegButton.Enabled = $true; $cleanRegButton.Enabled = $true
+    } -OnError {
+        param($m)
+        Update-Status "ERRO no backup do registro: $m"
+        Set-AZRegBusy $false
+        $analyzeRegButton.Enabled = $true; $backupRegButton.Enabled = $true; $cleanRegButton.Enabled = $true
     }
 }
-
 function Set-RegistryKeyFullControl {
     param ([string]$RegPath)
     try {
@@ -5160,15 +5189,58 @@ function Set-RegistryKeyFullControl {
     }
 }
 
-function Clean-SelectedRegistryIssues {
-    $items = $regCleanerListView.CheckedItems
-    if ($items.Count -eq 0) { return }
-
-    if (-not (Confirm-Action "Executar Limpeza profunda?`n`nIsso usara privilegios de Posse (Ownership) para apagar os itens protegidos.")) { return }
-
-    $cleanRegButton.Enabled = $false
-
-    Run-Task "Limpeza profunda do Registro" {
+$script:regCleanWork = {
+    param($q, $entries)
+    function Update-Status($m) { [void]$q.Enqueue([string]$m) }
+    function Set-RegistryKeyFullControl {
+        param ([string]$RegPath)
+        try {
+            # 1. Ativa privilegios
+            [TokenPrivileges]::EnablePrivilege("SeTakeOwnershipPrivilege") | Out-Null
+            [TokenPrivileges]::EnablePrivilege("SeRestorePrivilege") | Out-Null
+            
+            # 2. Logica de resolucao de caminho fisico (HKCR -> HKLM)
+            # Remove prefixos estranhos do PSProvider
+            $cleanPath = $RegPath -replace "Microsoft.PowerShell.Core\\Registry::", ""
+            
+            # Se for HKCR (Classes Root), 99% das vezes a permissao bloqueada esta no HKLM
+            if ($cleanPath -match "^HKCR:|^HKEY_CLASSES_ROOT") {
+                $subPath = $cleanPath -replace "^HKCR:\\|^HKCR:|^HKEY_CLASSES_ROOT\\", ""
+                $hklmPath = "HKEY_LOCAL_MACHINE\SOFTWARE\Classes\$subPath"
+                
+                # Se existir no HKLM, mudamos o alvo para la, pois e la que o ACL vive
+                if (Test-Path "Registry::$hklmPath") {
+                    $cleanPath = $hklmPath
+                }
+            }
+            
+            # Normaliza para padrao .NET
+            $cleanPath = $cleanPath -replace "HKLM:", "HKEY_LOCAL_MACHINE"
+            $cleanPath = $cleanPath -replace "HKCU:", "HKEY_CURRENT_USER"
+            $cleanPath = $cleanPath -replace "HKCR:", "HKEY_CLASSES_ROOT"
+            
+            $psPath = "Registry::$cleanPath"
+    
+            # 3. Executa a troca de dono no caminho FISICO real
+            $adminSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+            $adminAccount = $adminSid.Translate([System.Security.Principal.NTAccount])
+            
+            $acl = Get-Acl -Path $psPath -ErrorAction Stop
+            $acl.SetOwner($adminSid)
+            $rule = New-Object System.Security.AccessControl.RegistryAccessRule($adminAccount, "FullControl", "ContainerInherit, ObjectInherit", "None", "Allow")
+            $acl.SetAccessRule($rule)
+            
+            Set-Acl -Path $psPath -AclObject $acl -ErrorAction Stop
+            
+            # Retorna o caminho fisico corrigido para que o comando de deletar use o mesmo
+            return $cleanPath
+        } catch {
+            Update-Status "Falha de permissão em $RegPath : $($_.Exception.Message)"
+            return $null
+        }
+    }
+    $cleaned = 0
+    $failed = 0
         [TokenPrivileges]::EnablePrivilege("SeTakeOwnershipPrivilege") | Out-Null
         [TokenPrivileges]::EnablePrivilege("SeRestorePrivilege") | Out-Null
 
@@ -5176,7 +5248,7 @@ function Clean-SelectedRegistryIssues {
         $failed = 0
 
         # Ordena pelo tamanho do texto para tentar apagar subchaves antes das chaves pai (embora reg delete /f resolva isso)
-        foreach ($item in ($items | Sort-Object { $_.SubItems[2].Text.Length } -Descending)) {
+        foreach ($item in $entries) {
             $tagData = $item.Tag
             $pathDisplay = if ($tagData -is [hashtable]) { $tagData.ValueName } else { $tagData }
             
@@ -5197,7 +5269,7 @@ function Clean-SelectedRegistryIssues {
                                         -replace "^HKCR:", "HKEY_CLASSES_ROOT"
 
             Update-Status "Analisando: $pathDisplay"
-            [System.Windows.Forms.Application]::DoEvents()
+            
 
             # --- CORREcÃO CRÍTICA: REMOcÃO DA VALIDAcÃO 'TEST-PATH' ---
             # A validacão prévia foi removida pois falha com chaves HKCR/CLSID virtuais,
@@ -5324,13 +5396,34 @@ function Clean-SelectedRegistryIssues {
             Update-Status "Falhas (protegidos ou inacessíveis): $failed"
         }
         Update-Status "===================================================="
-
-        Analyze-RegistryIssues 
-    }
-
-    $cleanRegButton.Enabled = $true
+    @{ Cleaned = $cleaned; Failed = $failed }
 }
 
+function Clean-SelectedRegistryIssues {
+    if ($script:regBusy) { Update-Status "AVISO: já existe uma operação de registro em andamento (segundo plano). Aguarde terminar."; return }
+    $items = $regCleanerListView.CheckedItems
+    if ($items.Count -eq 0) { return }
+
+    if (-not (Confirm-Action "Executar Limpeza profunda?`n`nIsso usara privilegios de Posse (Ownership) para apagar os itens protegidos.`n`nA limpeza roda em segundo plano: você pode continuar usando o programa.")) { return }
+
+    # entradas (ordenadas pelo tamanho do caminho: subchaves antes das chaves pai)
+    $entries = @(foreach ($item in ($items | Sort-Object { $_.SubItems[2].Text.Length } -Descending)) { [pscustomobject]@{ Tag = $item.Tag } })
+    Set-AZRegBusy $true
+    $analyzeRegButton.Enabled = $false; $backupRegButton.Enabled = $false; $cleanRegButton.Enabled = $false
+    Update-Status "Registro: limpeza de $($entries.Count) item(ns) iniciada em segundo plano..."
+    Start-AZAsync -Work $script:regCleanWork -ArgumentList @($script:regQueue, $entries) -OnDone {
+        param($r)
+        Set-AZRegBusy $false
+        $o = @($r | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('Cleaned') }) | Select-Object -Last 1
+        Update-Status "Registro: limpeza concluída — removidos: $($o.Cleaned); falhas: $($o.Failed). Reanalisando..."
+        Analyze-RegistryIssues
+    } -OnError {
+        param($m)
+        Update-Status "ERRO na limpeza do registro: $m"
+        Set-AZRegBusy $false
+        $analyzeRegButton.Enabled = $true; $backupRegButton.Enabled = $true; $cleanRegButton.Enabled = $true
+    }
+}
 
 # ---------- icones dos programas na arvore (real quando instalado; senao um glifo semelhante ao tipo) ----------
 $script:azAppIconBase = @{}    # chave -> Bitmap 16x16

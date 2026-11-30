@@ -150,6 +150,13 @@ function Open-AZUrl([string]$Url) {
 }
 
 # ---------- apresentacao ----------
+function Get-AZVersionFromText([string]$Text) {
+    # titulos do Windows Update/Catalogo trazem a versao no fim ("Intel - Net - 22.250.1.2"): pega a ultima sequencia a.b.c[.d]
+    $m = [regex]::Matches("$Text", '\d+(?:\.\d+){2,3}')
+    if ($m.Count -gt 0) { return $m[$m.Count - 1].Value }
+    return ""
+}
+
 function Get-AZDriverUpdateFor($Row) {
     $hw = "$($Row.HardwareId)".ToLower()
     if (-not $hw) { return $null }
@@ -203,10 +210,23 @@ function Update-AZDriversList {
                   elseif (-not $script:drvChecked) { "Não verificado" }
                   elseif ($years -ne $null -and $years -gt 3 -and -not $isMs) { "Antigo ($years anos) - confira no fabricante" }
                   else { "Sem atualização no Windows Update" }
+        $newVer = ""; $newDate = ""
+        if ($upd) { $newVer = Get-AZVersionFromText $upd.Title; if (-not $newVer) { $newVer = "(ver tÃ­tulo)" }; $newDate = $upd.VerDate.ToString('dd/MM/yyyy') }
         $it = New-Object System.Windows.Forms.ListViewItem("$($d.Name)")
         [void]$it.SubItems.Add("$($d.Class)"); [void]$it.SubItems.Add("$($d.Manufacturer)"); [void]$it.SubItems.Add("$($d.Version)")
         [void]$it.SubItems.Add($(if ($d.Date) { ([datetime]$d.Date).ToString('dd/MM/yyyy') } else { '' }))
-        [void]$it.SubItems.Add($(if ($years -ne $null) { "$years a" } else { '' })); [void]$it.SubItems.Add($status)
+        [void]$it.SubItems.Add($newVer); [void]$it.SubItems.Add($newDate)
+        [void]$it.SubItems.Add($(if ($years -ne $null) { "$years a" } else { '' })); [void]$it.SubItems.Add($status)'
+Rep "@('VersÃ£o', 120), @('Data', 85), @('Idade', 60), @('Status', 420)" "@('VersÃ£o atual', 110), @('Data atual', 80), @('VersÃ£o nova', 110), @('Data nova', 80), @('Idade', 55), @('Status', 360)"
+# dialogo do catalogo: painel lado a lado
+Rep '$ui.List.Size = New-Object System.Drawing.Size(860, 380)' '$ui.List.Size = New-Object System.Drawing.Size(860, 310)'
+Rep '    $ui.Status = New-AZUiLabel "" 15 462 860' @'
+    # Comparacao lado a lado: instalado x selecionado (para validar antes de baixar)
+    $ui.Cmp = New-Object System.Windows.Forms.Label
+    $ui.Cmp.Location = New-Object System.Drawing.Point(15, 392); $ui.Cmp.Size = New-Object System.Drawing.Size(860, 66); $ui.Cmp.BorderStyle = 'FixedSingle'
+    $ui.Cmp.Font = New-Object System.Drawing.Font("Consolas", 9); $ui.Cmp.Padding = New-Object System.Windows.Forms.Padding(6, 3, 6, 3)
+    $ui.Cmp.Text = "Selecione um resultado para comparar com o driver instalado."
+    $ui.Status = New-AZUiLabel "" 15 462 860
         $it.Tag = @{ Row = $d; Update = $upd }
         if ($upd) { $it.ForeColor = Get-AZSemanticColor 'Warn'; $withUpd++ }
         elseif ($script:drvChecked -and $years -ne $null -and $years -gt 3 -and -not $isMs) { $it.ForeColor = Get-AZSemanticColor 'Info'; $old++ }
@@ -328,7 +348,21 @@ function Show-AZDriverCatalog {
     foreach ($c in @(@('Título', 380), @('Classe', 120), @('Atualizado', 85), @('Versão', 100), @('Tamanho', 70), @('Comparado ao instalado', 90))) { [void]$ui.List.Columns.Add($c[0], $c[1]) }
     $ui.Status = New-AZUiLabel "" 15 462 860
     $bDown = New-AZUiButton "Baixar selecionado" 15 490 170; $bClose = New-AZUiButton "Fechar" 775 490 100
-    $dlg.Controls.AddRange(@($ui.Query, $bSearch, $ui.Info, $ui.List, $ui.Status, $bDown, $bClose))
+    $dlg.Controls.AddRange(@($ui.Query, $bSearch, $ui.Info, $ui.List, $ui.Cmp, $ui.Status, $bDown, $bClose))
+    $ui.List.Add_SelectedIndexChanged({
+        $u = $script:drvCat; $s = $u.List.SelectedItems | Select-Object -First 1
+        if (-not $s) { return }
+        $x = $s.Tag; $r = $u.Row
+        $curD = if ($r.Date) { ([datetime]$r.Date).ToString('dd/MM/yyyy') } else { '?' }
+        $newD = if ($x.Date) { $x.Date.ToString('dd/MM/yyyy') } else { '?' }
+        $nv = if ("$($x.Version)") { "$($x.Version)" } else { Get-AZVersionFromText $x.Title }
+        $w = 22
+        $u.Cmp.Text = ("{0,-8}{1,-$w}{2,-14}{3}" -f '', 'VERSÃƒO', 'DATA', 'FABRICANTE/PROVEDOR') + "`n" +
+                      ("{0,-8}{1,-$w}{2,-14}{3}" -f 'ATUAL', "$($r.Version)", $curD, "$($r.Provider)") + "`n" +
+                      ("{0,-8}{1,-$w}{2,-14}{3}" -f 'NOVO', $nv, $newD, "$($x.Class)")
+        $iv = $null; $nvv = $null
+        if ([version]::TryParse("$($r.Version)", [ref]$iv) -and [version]::TryParse($nv, [ref]$nvv)) { $u.Cmp.ForeColor = if ($nvv -gt $iv) { Get-AZSemanticColor 'Warn' } else { Get-AZSemanticColor 'Info' } }
+    })
 
     $bSearch.Add_Click({
         $u = $script:drvCat; $u.Status.Text = "Buscando no Catálogo (pode levar alguns segundos)..."; $u.List.Items.Clear()

@@ -416,6 +416,7 @@ using System.Windows.Forms;
 // Janela sem borda do sistema, mas redimensionavel pelas bordas e cantos (WM_NCHITTEST)
 public class AZForm : Form {
     public int GripSize = 7;
+    public void SetMax(Rectangle r) { this.MaximizedBounds = r; }   // MaximizedBounds nao e acessivel direto pelo PowerShell
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x0084 && this.WindowState == FormWindowState.Normal) {   // WM_NCHITTEST
             int lp = unchecked((int)(long)m.LParam);
@@ -1422,13 +1423,6 @@ function Set-AZProgress {
         if ($Busy) { if (-not $script:progAnimTimer.Enabled) { $script:progAnimTimer.Start() } } else { $script:progAnimTimer.Stop() }
     } catch { }
 }
-function Update-AZJobProgress {
-    # Percentual geral = base (tarefas interativas ja feitas) + parte das tarefas de fundo concluidas + andamento da tarefa atual
-    $tot = [math]::Max(1, [int]$script:progBgTotal)
-    $f = ([math]::Max(0, $script:progIdx - 1) + ($script:progSub / 100.0)) / $tot
-    $sub = if ($script:progSub -gt 0) { " ($($script:progSub)% da tarefa)" } else { "" }
-    Set-AZProgress ($script:progBase + $script:progSpan * $f) "Tarefa $($script:progIdx) de ${tot}: $($script:progName)$sub" $false $true ($script:progBase + $script:progSpan * ($script:progIdx / $tot))
-}
 
 # Tarefas executadas na thread da interface (scans, tarefas interativas): bloqueia so os botoes principais
 # (restaurando o estado anterior de cada um) e deixa o Update-Status "bombear" mensagens, para a janela repintar.
@@ -1592,20 +1586,85 @@ function Clear-AZCache { try { if (Test-Path -LiteralPath $script:cacheDir) { Re
 function Format-AZCacheTime($t) { return ([datetime]$t).ToString('dd/MM HH:mm') }
 
 $script:consoleMirror = [bool]$env:AZTOOLS_DEBUG
-$script:jobMsgQueue = New-Object System.Collections.Generic.Queue[string]
+
+# --- Execucoes em paralelo: cada execucao (template, item, aba) roda no proprio runspace e aparece na lista "Execucoes" ---
+$script:runs = New-Object System.Collections.ArrayList
+$script:runSeq = 0
 $script:jobComplete = $false; $script:jobReboot = $false
 
-function Read-AZExecutionQueue {
-    # Passa as mensagens da execucao em segundo plano (ConcurrentQueue) para a fila local da janela
-    $q = $script:executionJob.Queue; if (-not $q) { return }
+function Test-AZRunsActive { return (@($script:runs | Where-Object { -not $_.Done }).Count -gt 0) }
+
+function Read-AZRunQueue($run) {
+    # Passa as mensagens da execucao (ConcurrentQueue) para a fila local da execucao
+    $q = $run.Job.Queue; if (-not $q) { return }
     $m = $null
-    while ($q.TryDequeue([ref]$m)) { $script:jobMsgQueue.Enqueue("$m") }
+    while ($q.TryDequeue([ref]$m)) { $run.Msgs.Enqueue("$m") }
 }
 
-function Stop-AZExecution {
-    $j = $script:executionJob; $script:executionJob = $null
-    if (-not $j) { return }
+function Stop-AZRun($run) {
+    $j = $run.Job; if (-not $j) { return }
     try { if (-not $j.Handle.IsCompleted) { [void]$j.Ps.BeginStop($null, $null) } else { $j.Ps.Dispose(); $j.Runspace.Dispose() } } catch { }
+}
+
+function Stop-AZAllRuns {
+    foreach ($r in @($script:runs)) { Stop-AZRun $r }
+    $script:runs.Clear()
+}
+
+function Get-AZTaskLocks($task) {
+    # recursos que nao toleram duas execucoes simultaneas (Chocolatey tem trava propria; manutencao do Windows usa o mesmo servico)
+    $def = $task.Definition
+    $txt = "$($task.Name) " + $(if ($def -is [hashtable]) { "$($def.Action)" } else { "$def" })
+    $l = @()
+    if ($txt -match 'choco|Install-App|Install-DirectX|Install-VCRedist|Install-DotNet|Install-CustomUrlApp') { $l += 'Chocolatey/instaladores' }
+    if ($txt -match 'WindowsUpdate|Force-WindowsUpdates|Run-DISM|Run-SFC|DISM|sfc\.exe|OptionalFeature') { $l += 'Windows Update / DISM / SFC' }
+    return $l
+}
+
+function Get-AZRunConflicts($tasks) {
+    # recursos que a nova execucao usa e que alguma execucao ativa ja esta usando
+    $new = @(@($tasks) | ForEach-Object { Get-AZTaskLocks $_ } | Select-Object -Unique)
+    if ($new.Count -eq 0) { return @() }
+    $busy = @(@($script:runs | Where-Object { -not $_.Done } | ForEach-Object { $_.Locks }) | Select-Object -Unique)
+    return @($new | Where-Object { $busy -contains $_ })
+}
+
+function Set-AZRunsPanelHeight {
+    if (-not $script:runsPanel) { return }
+    $n = $script:runs.Count
+    if ($n -eq 0) { $script:runsPanel.Visible = $false; $script:runsPanel.Height = 0; return }
+    $script:runsPanel.Height = [math]::Min(5, $n) * 19 + 28
+    $script:runsPanel.Visible = $true
+}
+
+function Update-AZRunPercent($run) {
+    $tot = [math]::Max(1, [int]$run.BgTotal)
+    $f = ([math]::Max(0, $run.Idx - 1) + ($run.Sub / 100.0)) / $tot
+    $run.Percent = $run.Base + $run.Span * $f
+    $sub = if ($run.Sub -gt 0) { " ($($run.Sub)% da tarefa)" } else { "" }
+    $run.StageText = "Tarefa $($run.Idx) de ${tot}: $($run.TaskName)$sub"
+}
+
+function Update-AZRunsUi {
+    # lista de execucoes + barra geral (media das execucoes ativas)
+    foreach ($r in @($script:runs)) {
+        if (-not $r.Item) { continue }
+        $el = $r.Sw.Elapsed
+        $t = if ($el.TotalHours -ge 1) { $el.ToString('hh\:mm\:ss') } else { $el.ToString('mm\:ss') }
+        $si = $r.Item.SubItems
+        $si[1].Text = "$($r.StageText)"; $si[2].Text = "$([int][math]::Round($r.Percent))%"; $si[3].Text = $t; $si[4].Text = "$($r.StateText)"
+    }
+    $active = @($script:runs | Where-Object { -not $_.Done })
+    if ($active.Count -eq 0 -or $script:pumpUi) { return }
+    $oldest = ($active | Sort-Object { $_.Sw.Elapsed } -Descending | Select-Object -First 1)
+    $script:progTaskSw = $oldest.Sw
+    if ($active.Count -eq 1) {
+        $r = $active[0]
+        Set-AZProgress $r.Percent "$($r.Title): $($r.StageText)" $false $true ($r.Base + $r.Span * ([math]::Min($r.Idx, $r.BgTotal) / [math]::Max(1, $r.BgTotal)))
+    } else {
+        $avg = ($active | ForEach-Object { $_.Percent } | Measure-Object -Average).Average
+        Set-AZProgress $avg "$($active.Count) execuções em andamento (média de progresso)" $false $true 0
+    }
 }
 
 # --- Vigia da janela: registra em ui-stalls.log quando a interface fica sem responder (para diagnosticar travamentos) ---
@@ -6141,7 +6200,8 @@ function Sort-ListView {
 function Start-Execution {
     param(
         [bool]$AllTabs = $false,
-        [System.Collections.ArrayList]$CustomTasks = $null
+        [System.Collections.ArrayList]$CustomTasks = $null,
+        [string]$Title = ""
     )
     
     $script:shutdownTimer.Stop()
@@ -6153,6 +6213,7 @@ function Start-Execution {
 
     # Le o estado do novo checkbox "Parar na primeira falha"
     $stopOnFail = if ($stopOnFailCheckBox.Checked) { $true } else { $false }
+    if (-not $Title) { $Title = if ($CustomTasks) { "Execução $($script:runSeq + 1)" } elseif ($AllTabs) { "Todas as abas" } else { "Aba: $($tabControl.SelectedTab.Text)" } }
 
     # --- ETAPA 1: Coletar todas as tarefas selecionadas na UI ---
     if ($CustomTasks) {
@@ -6212,6 +6273,10 @@ function Start-Execution {
 
     if ($tasksToProcess.Count -eq 0) { return }
 
+    # Execucoes simultaneas sao permitidas; avisa quando duas usariam o mesmo recurso (ex.: Chocolatey, Windows Update/DISM/SFC)
+    $conf = @(Get-AZRunConflicts $tasksToProcess)
+    if ($conf.Count -gt 0 -and -not (Confirm-Action "Outra execução em andamento já usa: $($conf -join ', ').`n`nRodar duas execuções que usam o mesmo recurso ao mesmo tempo pode causar erros ou travar esses programas.`n`nIniciar mesmo assim?" "Execuções simultâneas")) { $script:shutdownTimer.Start(); return }
+
     $script:interactiveFailed = $false
     Play-AZSound "Start"
 
@@ -6257,39 +6322,13 @@ function Start-Execution {
         Set-AZProgress 100 $(if ($script:interactiveFailed) { "Concluído com falhas" } else { "Concluído" }) $script:interactiveFailed
         Update-Status "Processo concluído."
         Play-AZSound $(if ($script:interactiveFailed) { "Error" } else { "Success" })
-        $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $true } })
         return
     }
 
-    $script:progBase = 100.0 * $interactiveTasksToRun.Count / $script:progTotalAll
-    $script:progSpan = 100.0 * $backgroundTasksToRun.Count / $script:progTotalAll
-    $script:progBgTotal = $backgroundTasksToRun.Count; $script:progIdx = 0; $script:progSub = 0; $script:progName = ""
-    Set-AZProgress $script:progBase "Iniciando tarefas em segundo plano..."
-    Update-Status "Iniciando a execução de $($backgroundTasksToRun.Count) tarefa(s) em segundo plano..."
-    
-    $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $false } })
-    $form.Refresh()
-
-    $script:loadingOverlay = New-Object System.Windows.Forms.Form
-    $script:loadingOverlay.FormBorderStyle = 'None'
-    $script:loadingOverlay.Size = New-Object System.Drawing.Size(400, 80)
-    $script:loadingOverlay.BackColor = $script:themeColors.FormBackground
-    $script:loadingOverlay.StartPosition = 'Manual'
-    
-    $parentX = $form.Location.X; $parentY = $form.Location.Y; $parentW = $form.Width; $parentH = $form.Height
-    $childW = $script:loadingOverlay.Width; $childH = $script:loadingOverlay.Height
-    $newX = $parentX + (($parentW - $childW) / 2); $newY = $parentY + (($parentH - $childH) / 2)
-    $script:loadingOverlay.Location = New-Object System.Drawing.Point($newX, $newY)
-    
-    $loadingLabel = New-Object System.Windows.Forms.Label
-    $loadingLabel.Text = "Executando tarefas em segundo plano..."
-    $loadingLabel.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
-    $loadingLabel.ForeColor = $script:themeColors.Foreground
-    $loadingLabel.AutoSize = $false
-    $loadingLabel.Dock = 'Fill'
-    $loadingLabel.TextAlign = 'MiddleCenter'
-    $script:loadingOverlay.Controls.Add($loadingLabel)
-    $script:loadingOverlay.Show($form)
+    $runBase = 100.0 * $interactiveTasksToRun.Count / $script:progTotalAll
+    $runSpan = 100.0 * $backgroundTasksToRun.Count / $script:progTotalAll
+    Set-AZProgress $runBase "Iniciando tarefas em segundo plano..."
+    Update-Status "Iniciando a execução '$Title' ($($backgroundTasksToRun.Count) tarefa(s) em segundo plano). A janela continua livre: você pode navegar e iniciar outras execuções."
 
     $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Start-AZTeamsApp', 'Backup-AZTeamsBackgrounds', 'Get-AZMissingTeamsBackgrounds', 'Restore-AZTeamsBackgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Get-AZWindowsVersionInfo', 'Show-WindowsUpdateStatus', 'Test-DirectoryIntegration', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache', 'Invoke-NativeCapture', 'Install-CustomUrlApp', 'ConvertTo-PSLiteral' )
 
@@ -6345,8 +6384,28 @@ function Start-Execution {
     $handle = $ps.BeginInvoke()
     $job = [pscustomobject]@{ Ps = $ps; Runspace = $rs; Handle = $handle; Queue = $q }
     Add-Member -InputObject $job -MemberType ScriptProperty -Name State -Value { if (-not $this.Handle.IsCompleted) { 'Running' } elseif ($this.Ps.InvocationStateInfo.State -eq 'Failed') { 'Failed' } else { 'Completed' } }
-    $script:executionJob = $job
-    $script:uiBeat.Activity = "executando tarefas em segundo plano ($($backgroundTasksToRun.Count))"
+
+    # Nova execucao na lista (execucoes concluidas anteriores saem da lista quando nao ha nada rodando)
+    if (-not (Test-AZRunsActive)) {
+        try { $script:runsList.Items.Clear() } catch { }
+        $script:runs.Clear()
+    }
+    $script:runSeq++
+    $short = if ($Title.Length -gt 24) { $Title.Substring(0, 23) + "..." } else { $Title }
+    $run = @{
+        Id = $script:runSeq; Title = $Title; Short = $short; Job = $job; Msgs = (New-Object System.Collections.Generic.Queue[string])
+        Base = $runBase; Span = $runSpan; BgTotal = $backgroundTasksToRun.Count; Idx = 0; Sub = 0; TaskName = ""
+        Sw = [System.Diagnostics.Stopwatch]::StartNew(); Percent = $runBase; StageText = "Iniciando..."; StateText = "Executando"
+        Failed = $false; Reboot = $false; Done = $false; DoneAt = $null; Item = $null
+        Locks = @(@($backgroundTasksToRun) | ForEach-Object { Get-AZTaskLocks $_ } | Select-Object -Unique)
+    }
+    $item = New-Object System.Windows.Forms.ListViewItem($Title)
+    foreach ($col in 1..4) { [void]$item.SubItems.Add("") }
+    $item.Tag = $run.Id
+    [void]$script:runsList.Items.Add($item); $run.Item = $item
+    [void]$script:runs.Add($run); Set-AZRunsPanelHeight
+    Update-AZRunsUi
+    $script:uiBeat.Activity = "executando $($script:runs.Count) execução(ões) em segundo plano"
     $script:progressTimer.Start()
 }
 function Clean-OrphanedRegistryEntries {
@@ -6486,7 +6545,7 @@ $script:defaultFormIcon = $form.Icon
 # Tamanho: o salvo pelo usuario, ou um padrao maior (1360x820) limitado a area util da tela
 $script:workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $form.MinimumSize = New-Object System.Drawing.Size([math]::Min(960, $script:workArea.Width), [math]::Min(620, $script:workArea.Height))
-$form.MaximizedBounds = $script:workArea
+try { $form.SetMax($script:workArea) } catch { }
 $wantW = if ([int]$script:settings.WindowW -ge 600) { [int]$script:settings.WindowW } else { 1360 }
 $wantH = if ([int]$script:settings.WindowH -ge 400) { [int]$script:settings.WindowH } else { 820 }
 $form.Size = New-Object System.Drawing.Size([math]::Min($wantW, $script:workArea.Width), [math]::Min($wantH, $script:workArea.Height))
@@ -6916,6 +6975,29 @@ if ('AZProgressBar' -as [type]) {
     $script:progressBar.Caption = "Pronto"
     $statusGroup.Controls.Add($script:progressBar)
 }
+# Painel "Execucoes": uma linha por execucao em andamento (varias podem rodar ao mesmo tempo; a janela fica livre)
+$script:runsPanel = New-Object System.Windows.Forms.Panel
+$script:runsPanel.Dock = "Top"; $script:runsPanel.Height = 0; $script:runsPanel.Visible = $false; $script:runsPanel.Name = "RunsPanel"
+$script:runsList = New-Object System.Windows.Forms.ListView
+$script:runsList.Dock = "Fill"; $script:runsList.View = "Details"; $script:runsList.FullRowSelect = $true; $script:runsList.HideSelection = $false; $script:runsList.MultiSelect = $false
+foreach ($c in @(@('Execução', 220), @('Etapa atual', 420), @('%', 50), @('Tempo', 65), @('Estado', 80))) { [void]$script:runsList.Columns.Add($c[0], $c[1]) }
+$script:runsCancelButton = New-Object System.Windows.Forms.Button
+$script:runsCancelButton.Text = "Cancelar execução"; $script:runsCancelButton.Dock = "Right"; $script:runsCancelButton.Width = 140
+$script:runsCancelButton.Add_Click({
+    $sel = $script:runsList.SelectedItems | Select-Object -First 1
+    if (-not $sel) { Update-Status "Selecione uma execução na lista para cancelar."; return }
+    $run = $script:runs | Where-Object { $_.Id -eq $sel.Tag } | Select-Object -First 1
+    if (-not $run -or $run.Done) { return }
+    if (-not (Confirm-Action "Cancelar a execução '$($run.Title)'?`n`nA tarefa em andamento é interrompida (um programa externo já iniciado, como um instalador, pode terminar sozinho).")) { return }
+    Stop-AZRun $run
+    $run.Done = $true; $run.DoneAt = Get-Date; $run.Failed = $true; $run.Sw.Stop(); $run.StageText = "Cancelada pelo usuário"; $run.StateText = "Cancelada"
+    Update-Status "Execução '$($run.Title)' cancelada pelo usuário."
+    if (-not (Test-AZRunsActive)) { Set-AZProgress 100 "Concluído com falhas" $true; $script:uiBeat.Activity = "" }
+    Update-AZRunsUi
+})
+$script:runsPanel.Controls.Add($script:runsList); $script:runsPanel.Controls.Add($script:runsCancelButton)
+$statusGroup.Controls.Add($script:runsPanel)
+
 $mainButtonPanel = New-Object System.Windows.Forms.Panel; $mainButtonPanel.Height = 40; $mainButtonPanel.Dock = "Bottom"
 
 # Botoes Esquerda (Executar) - AutoSize e Padding maior para destaque
@@ -7126,7 +7208,6 @@ function Resolve-AZTemplateTasks($Keys) {
 
 function Invoke-AZTemplate($Template) {
     if (-not $Template) { return }
-    if ($script:executionJob -and $script:executionJob.State -eq 'Running') { Update-Status "AVISO: já existe uma execução em andamento. Aguarde terminar."; return }
     $r = Resolve-AZTemplateTasks $Template.Tasks
     foreach ($m in $r.Missing) { Update-Status "AVISO: tarefa não encontrada no template '$($Template.Name)': $m" }
     if ($r.Tasks.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Este template não tem nenhuma tarefa válida.", "Template", "OK", "Warning") | Out-Null; return }
@@ -7135,7 +7216,7 @@ function Invoke-AZTemplate($Template) {
     if ($names.Count -gt 12) { $shown += "`n... e mais $($names.Count - 12)" }
     if (-not (Confirm-Action "Executar '$($Template.Name)' ($($r.Tasks.Count) tarefa(s))?`n`n$shown" "Executar template")) { return }
     Update-Status "Template '$($Template.Name)': $($r.Tasks.Count) tarefa(s)."
-    Start-Execution -CustomTasks $r.Tasks
+    Start-Execution -CustomTasks $r.Tasks -Title $Template.Name
 }
 
 # ---------- Painel "Este computador" (modelo, serial, usuario, Windows, hardware) ----------
@@ -8031,11 +8112,10 @@ $endpointSecurityTasks = [ordered]@{
 # --- Botao "Executar" por item (lista) e icone de execucao (arvore de softwares) ---
 function Invoke-AZRunSingle([string]$Name, $Definition) {
     if (-not $Definition) { Update-Status "AVISO: tarefa '$Name' não encontrada."; return }
-    if ($script:executionJob -and $script:executionJob.State -eq 'Running') { Update-Status "AVISO: já existe uma execução em andamento. Aguarde terminar."; return }
     if (-not (Confirm-Action "Executar agora este item?`n`n$Name" "Executar item")) { return }
     $tasks = [System.Collections.ArrayList]::new()
     [void]$tasks.Add(@{ Name = $Name; Definition = $Definition })
-    Start-Execution -CustomTasks $tasks
+    Start-Execution -CustomTasks $tasks -Title $Name
 }
 
 function Set-AZTreeRunIcons {
@@ -8167,90 +8247,83 @@ $script:hasInitialized = $false
 
 # Evento para o timer que monitora o progresso da execucao em segundo plano
 $script:progressTimer.Add_Tick({
-    if (-not $script:executionJob) {
-        $script:progressTimer.Stop()
-        return
-    }
+    if ($script:runs.Count -eq 0) { $script:progressTimer.Stop(); return }
 
-    # Le o que o job produziu e enfileira; processa por um orcamento de ~70 ms por tick (a janela nunca fica presa em rajadas de log)
-    Read-AZExecutionQueue
+    # Cada execucao tem a propria fila; todas dividem um orcamento de ~70 ms por tick (a janela nunca fica presa em rajadas de log)
     $budget = [System.Diagnostics.Stopwatch]::StartNew()
-    $logBuf = New-Object System.Collections.Generic.List[string]
-    while ($script:jobMsgQueue.Count -gt 0 -and $budget.ElapsedMilliseconds -lt 70) {
-        $msg = $script:jobMsgQueue.Dequeue()
-        if ($msg.StartsWith("TASKSTART:")) {
-            $ps = $msg.Split(":", 4)
-            $script:progIdx = [int]$ps[1]; $script:progBgTotal = [int]$ps[2]; $script:progName = $ps[3]; $script:progSub = 0
-            $script:progTaskSw = [System.Diagnostics.Stopwatch]::StartNew()
-            Update-AZJobProgress
+    $multi = ($script:runs.Count -gt 1)
+    foreach ($run in @($script:runs)) {
+        if ($run.Done) {
+            # execucoes concluidas ficam visiveis por 20 s e saem da lista
+            if ($run.DoneAt -and ((Get-Date) - $run.DoneAt).TotalSeconds -gt 20) {
+                try { if ($run.Item) { $script:runsList.Items.Remove($run.Item) } } catch { }
+                $script:runs.Remove($run); Set-AZRunsPanelHeight
+            }
+            continue
         }
-        elseif ($msg.StartsWith("PROGRESS:")) {
-            $parts = $msg.Split(":")
-            $percent = [int]$parts[1]; $taskName = $parts[2]
-            $script:progSub = 0
-            Set-AZProgress ($script:progBase + $script:progSpan * $percent / 100.0) "Tarefa $([math]::Round($percent * $script:progBgTotal / 100.0)) de $($script:progBgTotal) concluída: $taskName"
-            $logBuf.Add("[$percent%] Executando: $taskName...")
-            if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) { $script:loadingOverlay.Controls[0].Text = "Executando: $taskName..." }
+        Read-AZRunQueue $run
+        $prefix = if ($multi) { "[$($run.Short)] " } else { "" }
+        $logBuf = New-Object System.Collections.Generic.List[string]
+        while ($run.Msgs.Count -gt 0 -and $budget.ElapsedMilliseconds -lt 70) {
+            $msg = $run.Msgs.Dequeue()
+            if ($msg.StartsWith("TASKSTART:")) {
+                $ps = $msg.Split(":", 4)
+                $run.Idx = [int]$ps[1]; $run.BgTotal = [int]$ps[2]; $run.TaskName = $ps[3]; $run.Sub = 0
+                Update-AZRunPercent $run
+            }
+            elseif ($msg.StartsWith("PROGRESS:")) {
+                $parts = $msg.Split(":")
+                $percent = [int]$parts[1]; $taskName = $parts[2]
+                $run.Sub = 0
+                $run.Percent = $run.Base + $run.Span * $percent / 100.0
+                $run.StageText = "Tarefa $([math]::Round($percent * $run.BgTotal / 100.0)) de $($run.BgTotal) concluída: $taskName"
+                $logBuf.Add("$prefix[$percent%] Executando: $taskName...")
+            }
+            elseif ($msg.StartsWith("LOG:")) {
+                $logText = $msg.Substring(4)
+                $logBuf.Add("$prefix$logText")
+                # Tarefas que informam "[NN%] ..." movem a barra dentro da tarefa atual
+                if ($logText -match '^\[(\d{1,3})%\]') { $run.Sub = [math]::Min(100, [int]$Matches[1]); Update-AZRunPercent $run }
+            }
+            elseif ($msg.StartsWith("COMPLETE:")) { $run.Failed = ($msg.Split(":")[1] -eq 'True') }
+            elseif ($msg.StartsWith("REBOOT_REQUIRED:")) { $run.Reboot = ($msg.Split(":")[1] -eq 'True') }
         }
-        elseif ($msg.StartsWith("LOG:")) {
-            $logText = $msg.Substring(4)
-            $logBuf.Add($logText)
-            # Tarefas que informam "[NN%] ..." movem a barra dentro da tarefa atual
-            if ($logText -match '^\[(\d{1,3})%\]') { $script:progSub = [math]::Min(100, [int]$Matches[1]) }
+        Add-AZLogBatch $logBuf.ToArray()
+
+        if ($run.Job.State -in @('Completed', 'Failed', 'Stopped') -and $run.Msgs.Count -eq 0 -and $run.Job.Queue.IsEmpty) {
+            # (a execucao acabou e a fila de mensagens foi toda mostrada)
+            Read-AZRunQueue $run
+            $finalLog = @()
+            while ($run.Msgs.Count -gt 0) { $m = $run.Msgs.Dequeue(); if ($m.StartsWith("COMPLETE:")) { $run.Failed = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("REBOOT_REQUIRED:")) { $run.Reboot = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("LOG:")) { $finalLog += "$prefix$($m.Substring(4))" } }
+            # erros que escaparam das tarefas (excecoes nao tratadas no executor)
+            foreach ($er in @($run.Job.Ps.Streams.Error | Select-Object -First 5)) { $finalLog += "${prefix}ERRO (execução): $($er.ToString())" }
+            if ($finalLog.Count -gt 0) { Add-AZLogBatch $finalLog }
+            if ($run.Job.State -eq 'Failed') { $run.Failed = $true }
+            if ($run.Reboot) { $script:rebootRequired = $true }
+            $run.Done = $true; $run.DoneAt = Get-Date; $run.Sw.Stop(); $run.Percent = 100
+            $run.StageText = if ($run.Failed) { "Concluída com falhas" } else { "Concluída" }
+            $run.StateText = if ($run.Failed) { "Falhas" } else { "OK" }
+            if ($run.Item) { $run.Item.ForeColor = $(if ($run.Failed) { Get-AZSemanticColor 'Bad' } else { Get-AZSemanticColor 'Good' }) }
+            Stop-AZRun $run
+            Update-Status "Execução '$($run.Title)' $(if ($run.Failed) { 'concluída com uma ou mais falhas' } else { 'concluída com sucesso' })."
+            Play-AZSound $(if ($run.Failed) { "Error" } else { "Success" })
+
+            if (-not (Test-AZRunsActive)) {
+                $script:uiBeat.Activity = ""
+                $anyFailed = (@($script:runs | Where-Object { $_.Failed }).Count -gt 0) -or $script:interactiveFailed
+                Set-AZProgress 100 $(if ($anyFailed) { "Concluído com falhas" } else { "Concluído" }) $anyFailed
+                $resetShutdownTimer.Invoke()   # reinicia a contagem de inatividade (15:00)
+            }
+            if ($script:dismRepairSuggested) {
+                $script:dismRepairSuggested = $false
+                [System.Windows.Forms.MessageBox]::Show("O Windows não encontrou os arquivos para instalar/alterar um ou mais recursos.`n`nRecomenda-se executar 'Reparar Imagem do Windows (DISM)' e 'Verificar Integridade do Sistema (SFC)'.", "Sugestão de Reparo", "OK", "Information")
+            }
+            if ($run.Reboot) {
+                [System.Windows.Forms.MessageBox]::Show("A execução '$($run.Title)' requer que o computador seja reiniciado para aplicar as alterações.", "Reinicialização Necessária", "OK", "Warning")
+            }
         }
-        elseif ($msg.StartsWith("COMPLETE:")) { $script:jobComplete = ($msg.Split(":")[1] -eq 'True') }
-        elseif ($msg.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($msg.Split(":")[1] -eq 'True') }
     }
-    Add-AZLogBatch $logBuf.ToArray()
-    if ($script:progSub -gt 0 -and $logBuf.Count -gt 0) { Update-AZJobProgress }
-    if ($script:executionJob -and $script:executionJob.State -eq 'Running' -and $script:progIdx -gt 0) { Update-AZJobProgress }   # mantem tempo/animacao vivos
-
-    $finalLog = @()
-    if ($script:executionJob.State -in @('Completed', 'Failed', 'Stopped') -and $script:jobMsgQueue.Count -eq 0 -and $script:executionJob.Queue.IsEmpty) {
-        # (job acabou e a fila de mensagens foi toda mostrada)
-        Read-AZExecutionQueue
-        while ($script:jobMsgQueue.Count -gt 0) { $m = $script:jobMsgQueue.Dequeue(); if ($m.StartsWith("COMPLETE:")) { $script:jobComplete = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("REBOOT_REQUIRED:")) { $script:jobReboot = ($m.Split(":")[1] -eq 'True') } elseif ($m.StartsWith("LOG:")) { $finalLog += $m.Substring(4) } }
-        # erros que escaparam das tarefas (excecoes nao tratadas no executor)
-        foreach ($er in @($script:executionJob.Ps.Streams.Error | Select-Object -First 5)) { $finalLog += "ERRO (execução): $($er.ToString())" }
-        if ($finalLog.Count -gt 0) { Add-AZLogBatch $finalLog }
-        $script:progressTimer.Stop()
-        $anyTaskFailed = $script:jobComplete -or ($script:executionJob.State -eq 'Failed')
-        if ($script:jobReboot) { $script:rebootRequired = $true }
-        $script:jobComplete = $false; $script:jobReboot = $false
-
-        if ($script:loadingOverlay -and $script:loadingOverlay.IsHandleCreated) {
-            $script:loadingOverlay.Close(); $script:loadingOverlay.Dispose()
-        }
-        $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $true } })
-
-        # --- ALTERAcaO: REMOVIDAS AS CHAMADAS AUTOMaTICAS DE REFRESH ---
-        # O script nao vai mais buscar atualizacoes do Choco/Registro automaticamente ao fim de cada tarefa.
-        # O usuario deve usar os botoes "Scanner" nas abas se quiser atualizar as listas.
-        
-        # Reinicia e retoma o temporizador de inatividade
-        Update-Status "Reiniciando temporizador de inatividade..."
-        $resetShutdownTimer.Invoke() # Reseta a contagem para 15:00
-#        $script:shutdownTimer.Start() # Retoma o timer
-        
-        Set-AZProgress 100 $(if ($anyTaskFailed -or $script:interactiveFailed) { "Concluído com falhas" } else { "Concluído" }) ($anyTaskFailed -or $script:interactiveFailed)
-        if ($anyTaskFailed -or $script:interactiveFailed) {
-            Update-Status "Execução concluída com uma ou mais falhas."
-            Play-AZSound "Error"
-        } else {
-            Update-Status "Execução concluída com sucesso."
-            Play-AZSound "Success"
-        }
-
-        if ($script:dismRepairSuggested) {
-            [System.Windows.Forms.MessageBox]::Show("O Windows não encontrou os arquivos para instalar/alterar um ou mais recursos.`n`nRecomenda-se executar 'Reparar Imagem do Windows (DISM)' e 'Verificar Integridade do Sistema (SFC)'.", "Sugestão de Reparo", "OK", "Information")
-        }
-        if ($script:rebootRequired) {
-            [System.Windows.Forms.MessageBox]::Show("Uma ou mais tarefas requerem que o computador seja reiniciado para aplicar as alterações.", "Reinicialização Necessária", "OK", "Warning")
-        }
-
-        Stop-AZExecution
-        $script:uiBeat.Activity = ""
-    }
+    Update-AZRunsUi
 })
 
 # --- Eventos dos Controles da Interface ---
@@ -8259,6 +8332,8 @@ $script:progressTimer.Add_Tick({
 # ===================================================================================
 
 $form.Add_FormClosing({
+    param($s, $e)
+    if ((Test-AZRunsActive) -and -not (Confirm-Action "Há execuções em andamento. Fechar agora interrompe todas.`n`nFechar mesmo assim?" "Fechar")) { $e.Cancel = $true; return }
     # Lembra o tamanho da janela (o normal, mesmo se fechar maximizada)
     try {
         $b = if ($form.WindowState -eq 'Normal') { $form.Size } else { $form.RestoreBounds.Size }
@@ -8278,7 +8353,7 @@ $form.Add_FormClosing({
 
     # Limpeza de recursos: timers, jobs pendentes e o arquivo de log
     foreach ($t in @($script:progressTimer, $script:initialScanTimer)) { if ($t) { try { $t.Stop(); $t.Dispose() } catch {} } }
-    if ($script:executionJob) { Stop-AZExecution }
+    Stop-AZAllRuns
     try { $script:uiBeatTimer.Stop(); $script:uiBeat.Quit = $true; if ($script:uiWatchdog) { $script:uiWatchdog.Dispose() } } catch {}
     if ($script:logWriter) { try { $script:logWriter.Flush(); $script:logWriter.Dispose() } catch {}; $script:logWriter = $null }
 })
@@ -8395,7 +8470,7 @@ $updateAllChocoButton.Add_Click({
     if (-not (Confirm-Action "Atualizar TODOS os aplicativos gerenciados pelo Chocolatey (choco upgrade all)?")) { return }
     $tasks = [System.Collections.ArrayList]::new()
     $tasks.Add(@{ Name = "Atualizar Todos os Apps (Chocolatey)"; Definition = { Update-AllChocoApps } }) | Out-Null
-    Start-Execution -CustomTasks $tasks
+    Start-Execution -CustomTasks $tasks -Title $Name
 })
 $chocoUpdatesListView.Add_ItemChecked({ $updateChocoButton.Enabled = ($this.CheckedItems.Count -gt 0) })
 $scanRegButton.Add_Click({ Scan-RegistryApps })
@@ -8517,7 +8592,7 @@ $script:shutdownTimer.Add_Tick({
     if (-not $form.Visible) { return }
 	
     # Se estiver rodando tarefa (Job), reseta o relógio
-    if ($script:executionJob -ne $null -and $script:executionJob.State -eq 'Running') {
+    if (Test-AZRunsActive) {
         $script:shutdownTargetTime = (Get-Date).AddMinutes(15)
         return
     }

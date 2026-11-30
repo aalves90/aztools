@@ -157,7 +157,6 @@ function Resolve-AZTemplateTasks($Keys) {
 
 function Invoke-AZTemplate($Template) {
     if (-not $Template) { return }
-    if ($script:executionJob -and $script:executionJob.State -eq 'Running') { Update-Status "AVISO: já existe uma execução em andamento. Aguarde terminar."; return }
     $r = Resolve-AZTemplateTasks $Template.Tasks
     foreach ($m in $r.Missing) { Update-Status "AVISO: tarefa não encontrada no template '$($Template.Name)': $m" }
     if ($r.Tasks.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Este template não tem nenhuma tarefa válida.", "Template", "OK", "Warning") | Out-Null; return }
@@ -166,7 +165,7 @@ function Invoke-AZTemplate($Template) {
     if ($names.Count -gt 12) { $shown += "`n... e mais $($names.Count - 12)" }
     if (-not (Confirm-Action "Executar '$($Template.Name)' ($($r.Tasks.Count) tarefa(s))?`n`n$shown" "Executar template")) { return }
     Update-Status "Template '$($Template.Name)': $($r.Tasks.Count) tarefa(s)."
-    Start-Execution -CustomTasks $r.Tasks
+    Start-Execution -CustomTasks $r.Tasks -Title $Template.Name
 }
 
 # ---------- Painel "Este computador" (modelo, serial, usuario, Windows, hardware) ----------

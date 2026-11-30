@@ -6,7 +6,7 @@ $script:defaultFormIcon = $form.Icon
 # Tamanho: o salvo pelo usuario, ou um padrao maior (1360x820) limitado a area util da tela
 $script:workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $form.MinimumSize = New-Object System.Drawing.Size([math]::Min(960, $script:workArea.Width), [math]::Min(620, $script:workArea.Height))
-$form.MaximizedBounds = $script:workArea
+try { $form.SetMax($script:workArea) } catch { }
 $wantW = if ([int]$script:settings.WindowW -ge 600) { [int]$script:settings.WindowW } else { 1360 }
 $wantH = if ([int]$script:settings.WindowH -ge 400) { [int]$script:settings.WindowH } else { 820 }
 $form.Size = New-Object System.Drawing.Size([math]::Min($wantW, $script:workArea.Width), [math]::Min($wantH, $script:workArea.Height))
@@ -436,6 +436,29 @@ if ('AZProgressBar' -as [type]) {
     $script:progressBar.Caption = "Pronto"
     $statusGroup.Controls.Add($script:progressBar)
 }
+# Painel "Execucoes": uma linha por execucao em andamento (varias podem rodar ao mesmo tempo; a janela fica livre)
+$script:runsPanel = New-Object System.Windows.Forms.Panel
+$script:runsPanel.Dock = "Top"; $script:runsPanel.Height = 0; $script:runsPanel.Visible = $false; $script:runsPanel.Name = "RunsPanel"
+$script:runsList = New-Object System.Windows.Forms.ListView
+$script:runsList.Dock = "Fill"; $script:runsList.View = "Details"; $script:runsList.FullRowSelect = $true; $script:runsList.HideSelection = $false; $script:runsList.MultiSelect = $false
+foreach ($c in @(@('Execução', 220), @('Etapa atual', 420), @('%', 50), @('Tempo', 65), @('Estado', 80))) { [void]$script:runsList.Columns.Add($c[0], $c[1]) }
+$script:runsCancelButton = New-Object System.Windows.Forms.Button
+$script:runsCancelButton.Text = "Cancelar execução"; $script:runsCancelButton.Dock = "Right"; $script:runsCancelButton.Width = 140
+$script:runsCancelButton.Add_Click({
+    $sel = $script:runsList.SelectedItems | Select-Object -First 1
+    if (-not $sel) { Update-Status "Selecione uma execução na lista para cancelar."; return }
+    $run = $script:runs | Where-Object { $_.Id -eq $sel.Tag } | Select-Object -First 1
+    if (-not $run -or $run.Done) { return }
+    if (-not (Confirm-Action "Cancelar a execução '$($run.Title)'?`n`nA tarefa em andamento é interrompida (um programa externo já iniciado, como um instalador, pode terminar sozinho).")) { return }
+    Stop-AZRun $run
+    $run.Done = $true; $run.DoneAt = Get-Date; $run.Failed = $true; $run.Sw.Stop(); $run.StageText = "Cancelada pelo usuário"; $run.StateText = "Cancelada"
+    Update-Status "Execução '$($run.Title)' cancelada pelo usuário."
+    if (-not (Test-AZRunsActive)) { Set-AZProgress 100 "Concluído com falhas" $true; $script:uiBeat.Activity = "" }
+    Update-AZRunsUi
+})
+$script:runsPanel.Controls.Add($script:runsList); $script:runsPanel.Controls.Add($script:runsCancelButton)
+$statusGroup.Controls.Add($script:runsPanel)
+
 $mainButtonPanel = New-Object System.Windows.Forms.Panel; $mainButtonPanel.Height = 40; $mainButtonPanel.Dock = "Bottom"
 
 # Botoes Esquerda (Executar) - AutoSize e Padding maior para destaque

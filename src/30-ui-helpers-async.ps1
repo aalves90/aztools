@@ -254,13 +254,6 @@ function Set-AZProgress {
         if ($Busy) { if (-not $script:progAnimTimer.Enabled) { $script:progAnimTimer.Start() } } else { $script:progAnimTimer.Stop() }
     } catch { }
 }
-function Update-AZJobProgress {
-    # Percentual geral = base (tarefas interativas ja feitas) + parte das tarefas de fundo concluidas + andamento da tarefa atual
-    $tot = [math]::Max(1, [int]$script:progBgTotal)
-    $f = ([math]::Max(0, $script:progIdx - 1) + ($script:progSub / 100.0)) / $tot
-    $sub = if ($script:progSub -gt 0) { " ($($script:progSub)% da tarefa)" } else { "" }
-    Set-AZProgress ($script:progBase + $script:progSpan * $f) "Tarefa $($script:progIdx) de ${tot}: $($script:progName)$sub" $false $true ($script:progBase + $script:progSpan * ($script:progIdx / $tot))
-}
 
 # Tarefas executadas na thread da interface (scans, tarefas interativas): bloqueia so os botoes principais
 # (restaurando o estado anterior de cada um) e deixa o Update-Status "bombear" mensagens, para a janela repintar.
@@ -424,20 +417,85 @@ function Clear-AZCache { try { if (Test-Path -LiteralPath $script:cacheDir) { Re
 function Format-AZCacheTime($t) { return ([datetime]$t).ToString('dd/MM HH:mm') }
 
 $script:consoleMirror = [bool]$env:AZTOOLS_DEBUG
-$script:jobMsgQueue = New-Object System.Collections.Generic.Queue[string]
+
+# --- Execucoes em paralelo: cada execucao (template, item, aba) roda no proprio runspace e aparece na lista "Execucoes" ---
+$script:runs = New-Object System.Collections.ArrayList
+$script:runSeq = 0
 $script:jobComplete = $false; $script:jobReboot = $false
 
-function Read-AZExecutionQueue {
-    # Passa as mensagens da execucao em segundo plano (ConcurrentQueue) para a fila local da janela
-    $q = $script:executionJob.Queue; if (-not $q) { return }
+function Test-AZRunsActive { return (@($script:runs | Where-Object { -not $_.Done }).Count -gt 0) }
+
+function Read-AZRunQueue($run) {
+    # Passa as mensagens da execucao (ConcurrentQueue) para a fila local da execucao
+    $q = $run.Job.Queue; if (-not $q) { return }
     $m = $null
-    while ($q.TryDequeue([ref]$m)) { $script:jobMsgQueue.Enqueue("$m") }
+    while ($q.TryDequeue([ref]$m)) { $run.Msgs.Enqueue("$m") }
 }
 
-function Stop-AZExecution {
-    $j = $script:executionJob; $script:executionJob = $null
-    if (-not $j) { return }
+function Stop-AZRun($run) {
+    $j = $run.Job; if (-not $j) { return }
     try { if (-not $j.Handle.IsCompleted) { [void]$j.Ps.BeginStop($null, $null) } else { $j.Ps.Dispose(); $j.Runspace.Dispose() } } catch { }
+}
+
+function Stop-AZAllRuns {
+    foreach ($r in @($script:runs)) { Stop-AZRun $r }
+    $script:runs.Clear()
+}
+
+function Get-AZTaskLocks($task) {
+    # recursos que nao toleram duas execucoes simultaneas (Chocolatey tem trava propria; manutencao do Windows usa o mesmo servico)
+    $def = $task.Definition
+    $txt = "$($task.Name) " + $(if ($def -is [hashtable]) { "$($def.Action)" } else { "$def" })
+    $l = @()
+    if ($txt -match 'choco|Install-App|Install-DirectX|Install-VCRedist|Install-DotNet|Install-CustomUrlApp') { $l += 'Chocolatey/instaladores' }
+    if ($txt -match 'WindowsUpdate|Force-WindowsUpdates|Run-DISM|Run-SFC|DISM|sfc\.exe|OptionalFeature') { $l += 'Windows Update / DISM / SFC' }
+    return $l
+}
+
+function Get-AZRunConflicts($tasks) {
+    # recursos que a nova execucao usa e que alguma execucao ativa ja esta usando
+    $new = @(@($tasks) | ForEach-Object { Get-AZTaskLocks $_ } | Select-Object -Unique)
+    if ($new.Count -eq 0) { return @() }
+    $busy = @(@($script:runs | Where-Object { -not $_.Done } | ForEach-Object { $_.Locks }) | Select-Object -Unique)
+    return @($new | Where-Object { $busy -contains $_ })
+}
+
+function Set-AZRunsPanelHeight {
+    if (-not $script:runsPanel) { return }
+    $n = $script:runs.Count
+    if ($n -eq 0) { $script:runsPanel.Visible = $false; $script:runsPanel.Height = 0; return }
+    $script:runsPanel.Height = [math]::Min(5, $n) * 19 + 28
+    $script:runsPanel.Visible = $true
+}
+
+function Update-AZRunPercent($run) {
+    $tot = [math]::Max(1, [int]$run.BgTotal)
+    $f = ([math]::Max(0, $run.Idx - 1) + ($run.Sub / 100.0)) / $tot
+    $run.Percent = $run.Base + $run.Span * $f
+    $sub = if ($run.Sub -gt 0) { " ($($run.Sub)% da tarefa)" } else { "" }
+    $run.StageText = "Tarefa $($run.Idx) de ${tot}: $($run.TaskName)$sub"
+}
+
+function Update-AZRunsUi {
+    # lista de execucoes + barra geral (media das execucoes ativas)
+    foreach ($r in @($script:runs)) {
+        if (-not $r.Item) { continue }
+        $el = $r.Sw.Elapsed
+        $t = if ($el.TotalHours -ge 1) { $el.ToString('hh\:mm\:ss') } else { $el.ToString('mm\:ss') }
+        $si = $r.Item.SubItems
+        $si[1].Text = "$($r.StageText)"; $si[2].Text = "$([int][math]::Round($r.Percent))%"; $si[3].Text = $t; $si[4].Text = "$($r.StateText)"
+    }
+    $active = @($script:runs | Where-Object { -not $_.Done })
+    if ($active.Count -eq 0 -or $script:pumpUi) { return }
+    $oldest = ($active | Sort-Object { $_.Sw.Elapsed } -Descending | Select-Object -First 1)
+    $script:progTaskSw = $oldest.Sw
+    if ($active.Count -eq 1) {
+        $r = $active[0]
+        Set-AZProgress $r.Percent "$($r.Title): $($r.StageText)" $false $true ($r.Base + $r.Span * ([math]::Min($r.Idx, $r.BgTotal) / [math]::Max(1, $r.BgTotal)))
+    } else {
+        $avg = ($active | ForEach-Object { $_.Percent } | Measure-Object -Average).Average
+        Set-AZProgress $avg "$($active.Count) execuções em andamento (média de progresso)" $false $true 0
+    }
 }
 
 # --- Vigia da janela: registra em ui-stalls.log quando a interface fica sem responder (para diagnosticar travamentos) ---

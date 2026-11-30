@@ -960,7 +960,8 @@ function Sort-ListView {
 function Start-Execution {
     param(
         [bool]$AllTabs = $false,
-        [System.Collections.ArrayList]$CustomTasks = $null
+        [System.Collections.ArrayList]$CustomTasks = $null,
+        [string]$Title = ""
     )
     
     $script:shutdownTimer.Stop()
@@ -972,6 +973,7 @@ function Start-Execution {
 
     # Le o estado do novo checkbox "Parar na primeira falha"
     $stopOnFail = if ($stopOnFailCheckBox.Checked) { $true } else { $false }
+    if (-not $Title) { $Title = if ($CustomTasks) { "Execução $($script:runSeq + 1)" } elseif ($AllTabs) { "Todas as abas" } else { "Aba: $($tabControl.SelectedTab.Text)" } }
 
     # --- ETAPA 1: Coletar todas as tarefas selecionadas na UI ---
     if ($CustomTasks) {
@@ -1031,6 +1033,10 @@ function Start-Execution {
 
     if ($tasksToProcess.Count -eq 0) { return }
 
+    # Execucoes simultaneas sao permitidas; avisa quando duas usariam o mesmo recurso (ex.: Chocolatey, Windows Update/DISM/SFC)
+    $conf = @(Get-AZRunConflicts $tasksToProcess)
+    if ($conf.Count -gt 0 -and -not (Confirm-Action "Outra execução em andamento já usa: $($conf -join ', ').`n`nRodar duas execuções que usam o mesmo recurso ao mesmo tempo pode causar erros ou travar esses programas.`n`nIniciar mesmo assim?" "Execuções simultâneas")) { $script:shutdownTimer.Start(); return }
+
     $script:interactiveFailed = $false
     Play-AZSound "Start"
 
@@ -1076,39 +1082,13 @@ function Start-Execution {
         Set-AZProgress 100 $(if ($script:interactiveFailed) { "Concluído com falhas" } else { "Concluído" }) $script:interactiveFailed
         Update-Status "Processo concluído."
         Play-AZSound $(if ($script:interactiveFailed) { "Error" } else { "Success" })
-        $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $true } })
         return
     }
 
-    $script:progBase = 100.0 * $interactiveTasksToRun.Count / $script:progTotalAll
-    $script:progSpan = 100.0 * $backgroundTasksToRun.Count / $script:progTotalAll
-    $script:progBgTotal = $backgroundTasksToRun.Count; $script:progIdx = 0; $script:progSub = 0; $script:progName = ""
-    Set-AZProgress $script:progBase "Iniciando tarefas em segundo plano..."
-    Update-Status "Iniciando a execução de $($backgroundTasksToRun.Count) tarefa(s) em segundo plano..."
-    
-    $script:controlsToToggle.ForEach({ if ($_.IsHandleCreated) { $_.Enabled = $false } })
-    $form.Refresh()
-
-    $script:loadingOverlay = New-Object System.Windows.Forms.Form
-    $script:loadingOverlay.FormBorderStyle = 'None'
-    $script:loadingOverlay.Size = New-Object System.Drawing.Size(400, 80)
-    $script:loadingOverlay.BackColor = $script:themeColors.FormBackground
-    $script:loadingOverlay.StartPosition = 'Manual'
-    
-    $parentX = $form.Location.X; $parentY = $form.Location.Y; $parentW = $form.Width; $parentH = $form.Height
-    $childW = $script:loadingOverlay.Width; $childH = $script:loadingOverlay.Height
-    $newX = $parentX + (($parentW - $childW) / 2); $newY = $parentY + (($parentH - $childH) / 2)
-    $script:loadingOverlay.Location = New-Object System.Drawing.Point($newX, $newY)
-    
-    $loadingLabel = New-Object System.Windows.Forms.Label
-    $loadingLabel.Text = "Executando tarefas em segundo plano..."
-    $loadingLabel.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
-    $loadingLabel.ForeColor = $script:themeColors.Foreground
-    $loadingLabel.AutoSize = $false
-    $loadingLabel.Dock = 'Fill'
-    $loadingLabel.TextAlign = 'MiddleCenter'
-    $script:loadingOverlay.Controls.Add($loadingLabel)
-    $script:loadingOverlay.Show($form)
+    $runBase = 100.0 * $interactiveTasksToRun.Count / $script:progTotalAll
+    $runSpan = 100.0 * $backgroundTasksToRun.Count / $script:progTotalAll
+    Set-AZProgress $runBase "Iniciando tarefas em segundo plano..."
+    Update-Status "Iniciando a execução '$Title' ($($backgroundTasksToRun.Count) tarefa(s) em segundo plano). A janela continua livre: você pode navegar e iniciar outras execuções."
 
     $requiredFunctions = @( 'Run-Task', 'Ensure-ChocolateyIsInstalled', 'Install-Chocolatey', 'Test-NetConnectionSafe', 'Install-App', 'Install-Softphone', 'Create-SingleWebShortcut', 'Handle-Hostname', 'Activate-Windows', 'Install-VCRedist', 'Install-DotNetFX', 'Force-WindowsUpdates', 'Configure-System-ThemeAndTaskbar', 'Configure-System-Wallpaper', 'Configure-Teams-Backgrounds', 'Start-AZTeamsApp', 'Backup-AZTeamsBackgrounds', 'Get-AZMissingTeamsBackgrounds', 'Restore-AZTeamsBackgrounds', 'Install-OneDrive', 'Disable-Telemetry', 'Adjust-For-Performance', 'Clean-Prefetch', 'Empty-RecycleBin', 'Disk-Cleanup', 'Clean-TempFiles', 'Install-TrendMicroAgent', 'Run-SFC-Scan', 'Run-DISM-Repair', 'Run-Chkdsk', 'Flush-DNS-Cache', 'Reset-Winsock', 'Validate-And-Repair-OneDrive', 'Stop-Process-AndWait', 'Get-Image-List-From-Url', 'Download-File-Robust', 'Find-ExecutablePath', 'Get-DownloadsPath', 'Get-And-Convert-ShortcutIcon', 'Set-TargetReleaseVersion', 'Get-AZWindowsVersionInfo', 'Show-WindowsUpdateStatus', 'Test-DirectoryIntegration', 'Install-DotNetFX35', 'Install-DotNetFX48', 'Install-DirectX', 'Start-ResetWebExperience', 'Get-ChocoOutdatedList', 'Get-ChocoInstalledMap', 'Report-ChocoUpdates', 'Update-AllChocoApps', 'Show-SystemSummary', 'Export-SoftwareInventory', 'Reset-StoreCache', 'Invoke-NativeCapture', 'Install-CustomUrlApp', 'ConvertTo-PSLiteral' )
 
@@ -1164,8 +1144,28 @@ function Start-Execution {
     $handle = $ps.BeginInvoke()
     $job = [pscustomobject]@{ Ps = $ps; Runspace = $rs; Handle = $handle; Queue = $q }
     Add-Member -InputObject $job -MemberType ScriptProperty -Name State -Value { if (-not $this.Handle.IsCompleted) { 'Running' } elseif ($this.Ps.InvocationStateInfo.State -eq 'Failed') { 'Failed' } else { 'Completed' } }
-    $script:executionJob = $job
-    $script:uiBeat.Activity = "executando tarefas em segundo plano ($($backgroundTasksToRun.Count))"
+
+    # Nova execucao na lista (execucoes concluidas anteriores saem da lista quando nao ha nada rodando)
+    if (-not (Test-AZRunsActive)) {
+        try { $script:runsList.Items.Clear() } catch { }
+        $script:runs.Clear()
+    }
+    $script:runSeq++
+    $short = if ($Title.Length -gt 24) { $Title.Substring(0, 23) + "..." } else { $Title }
+    $run = @{
+        Id = $script:runSeq; Title = $Title; Short = $short; Job = $job; Msgs = (New-Object System.Collections.Generic.Queue[string])
+        Base = $runBase; Span = $runSpan; BgTotal = $backgroundTasksToRun.Count; Idx = 0; Sub = 0; TaskName = ""
+        Sw = [System.Diagnostics.Stopwatch]::StartNew(); Percent = $runBase; StageText = "Iniciando..."; StateText = "Executando"
+        Failed = $false; Reboot = $false; Done = $false; DoneAt = $null; Item = $null
+        Locks = @(@($backgroundTasksToRun) | ForEach-Object { Get-AZTaskLocks $_ } | Select-Object -Unique)
+    }
+    $item = New-Object System.Windows.Forms.ListViewItem($Title)
+    foreach ($col in 1..4) { [void]$item.SubItems.Add("") }
+    $item.Tag = $run.Id
+    [void]$script:runsList.Items.Add($item); $run.Item = $item
+    [void]$script:runs.Add($run); Set-AZRunsPanelHeight
+    Update-AZRunsUi
+    $script:uiBeat.Activity = "executando $($script:runs.Count) execução(ões) em segundo plano"
     $script:progressTimer.Start()
 }
 function Clean-OrphanedRegistryEntries {

@@ -60,6 +60,7 @@ using System.Windows.Forms;
 // Janela sem borda do sistema, mas redimensionavel pelas bordas e cantos (WM_NCHITTEST)
 public class AZForm : Form {
     public int GripSize = 7;
+    public void SetMax(Rectangle r) { this.MaximizedBounds = r; }   // MaximizedBounds nao e acessivel direto pelo PowerShell
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x0084 && this.WindowState == FormWindowState.Normal) {   // WM_NCHITTEST
             int lp = unchecked((int)(long)m.LParam);

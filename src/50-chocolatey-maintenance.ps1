@@ -1243,7 +1243,105 @@ function Clean-SelectedRegistryIssues {
 }
 
 
+# ---------- icones dos programas na arvore (real quando instalado; senao um glifo semelhante ao tipo) ----------
+$script:azAppIconBase = @{}    # chave -> Bitmap 16x16
+$script:azAppIconOrder = New-Object System.Collections.ArrayList   # ordem = indice 2.. no ImageList
+$script:azUninstallIndex = $null
+
+function Get-AZUninstallIndex {
+    if ($null -ne $script:azUninstallIndex) { return $script:azUninstallIndex }
+    $list = New-Object System.Collections.ArrayList
+    foreach ($p in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+        try {
+            foreach ($k in @(Get-ItemProperty -Path $p -ErrorAction SilentlyContinue)) {
+                if ($k.DisplayName) { [void]$list.Add([pscustomobject]@{ Name = "$($k.DisplayName)"; Icon = "$($k.DisplayIcon)"; Loc = "$($k.InstallLocation)" }) }
+            }
+        } catch { }
+    }
+    $script:azUninstallIndex = $list
+    return $list
+}
+
+function Get-AZAppExeIcon([string]$Name) {
+    # procura o programa instalado e extrai o icone do executavel (retorna Bitmap 16x16 ou $null)
+    try {
+        $rx = New-Object System.Text.RegularExpressions.Regex(("(?<!\w)" + [regex]::Escape($Name) + "(?!\w)"), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        foreach ($e in (Get-AZUninstallIndex)) {
+            if (-not $rx.IsMatch($e.Name)) { continue }
+            $path = $null
+            if ($e.Icon) {
+                $p = ($e.Icon -split ',')[0].Trim().Trim('"')
+                $p = [Environment]::ExpandEnvironmentVariables($p)
+                if ($p -and (Test-Path -LiteralPath $p -PathType Leaf -ErrorAction SilentlyContinue)) { $path = $p }
+            }
+            if (-not $path -and $e.Loc -and (Test-Path -LiteralPath $e.Loc -PathType Container -ErrorAction SilentlyContinue)) {
+                $exe = Get-ChildItem -LiteralPath $e.Loc -Filter *.exe -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|setup|update|crash|helper' } | Select-Object -First 1
+                if ($exe) { $path = $exe.FullName }
+            }
+            if (-not $path) { continue }
+            $ic = [System.Drawing.Icon]::ExtractAssociatedIcon($path)
+            if (-not $ic) { continue }
+            $bmp = New-Object System.Drawing.Bitmap(16, 16, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'AntiAlias'
+            $g.DrawImage($ic.ToBitmap(), 0, 0, 16, 16); $g.Dispose(); $ic.Dispose()
+            return $bmp
+        }
+    } catch { }
+    return $null
+}
+
+function Get-AZAppGlyph([string]$Name, [bool]$IsShortcut) {
+    # glifo (Segoe MDL2 Assets) semelhante ao tipo da solucao
+    if ($IsShortcut) { return 0xE71B }
+    switch -Regex ($Name) {
+        'chrome|firefox|edge|brave|opera|vivaldi|browser|navegador' { return 0xE774 }
+        'teams|zoom|slack|skype|whatsapp|telegram|discord|webex|meet|chat' { return 0xE8BD }
+        'voip|phone|softphone|3cx|zoiper|linphone|ramal|telefon' { return 0xE717 }
+        'anydesk|teamviewer|rustdesk|vnc|remote|rdp|connect|acesso|supremo|splashtop|screenconnect|dameware' { return 0xE7F4 }
+        'antiv|security|seguran|defender|trend|endpoint|crowdstrike|sentinel|eset|kaspersky|malware|firewall|vpn|forti|sophos|bitwarden|keepass|password' { return 0xE72E }
+        'zip|rar|archiver|compress' { return 0xE7B8 }
+        'office|word|excel|powerpoint|outlook|acrobat|pdf|reader|notepad|libre|onenote|document|foxit|sumatra' { return 0xE8A5 }
+        'vlc|media|spotify|player|audio|video|obs|camtasia|youtube|music' { return 0xE768 }
+        'code|git|python|java|node|putty|ssh|winscp|filezilla|studio|sdk|powershell|terminal|docker|postman|jdk|dev' { return 0xE943 }
+        'onedrive|dropbox|drive|cloud|sync|nextcloud|box' { return 0xE753 }
+        'print|impress|scanner|hp smart' { return 0xE749 }
+        default { return 0xE71D }
+    }
+}
+
+function New-AZGlyphBitmap([int]$Code) {
+    $bmp = New-Object System.Drawing.Bitmap(16, 16, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
+    $brush = New-Object System.Drawing.SolidBrush($script:themeColors.Accent)
+    $font = New-Object System.Drawing.Font('Segoe MDL2 Assets', 11)
+    $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+    $g.DrawString([string][char]$Code, $font, $brush, (New-Object System.Drawing.RectangleF(0, 0, 16, 16)), $sf)
+    $g.Dispose(); $brush.Dispose(); $font.Dispose(); $sf.Dispose()
+    return $bmp
+}
+
+function Get-AZAppIconIndex([string]$Name, [bool]$IsShortcut = $false, [bool]$Installed = $false) {
+    # devolve o indice da imagem (>= 2) do programa; registra o icone na primeira vez
+    $key = if ($IsShortcut) { "sc:$Name" } else { "app:$Name" }
+    # se antes nao estava instalado (so glifo) e agora esta, tenta o icone real
+    if ($script:azAppIconBase.ContainsKey($key) -and -not $IsShortcut -and $Installed -and $script:azAppIconBase[$key].Kind -eq 'glyph' -and -not $script:azAppIconBase[$key].Tried) {
+        $script:azAppIconBase[$key].Tried = $true
+        $real = Get-AZAppExeIcon $Name
+        if ($real) { $script:azAppIconBase[$key].Bmp.Dispose(); $script:azAppIconBase[$key].Bmp = $real; $script:azAppIconBase[$key].Kind = 'exe' }
+    }
+    if (-not $script:azAppIconBase.ContainsKey($key)) {
+        $bmp = $null
+        if (-not $IsShortcut -and $Installed) { $bmp = Get-AZAppExeIcon $Name }
+        $kind = 'exe'
+        if (-not $bmp) { $bmp = New-AZGlyphBitmap (Get-AZAppGlyph $Name $IsShortcut); $kind = 'glyph' }
+        $script:azAppIconBase[$key] = @{ Bmp = $bmp; Kind = $kind; Tried = [bool]$Installed; Code = $(if ($kind -eq 'glyph') { Get-AZAppGlyph $Name $IsShortcut } else { 0 }) }
+        [void]$script:azAppIconOrder.Add($key)
+    }
+    return (2 + $script:azAppIconOrder.IndexOf($key))
+}
+
 function Populate-AppsTreeView {
+    $script:azUninstallIndex = $null
     $appsTreeView.BeginUpdate()
     try {
         $appsTreeView.Nodes.Clear()
@@ -1257,7 +1355,6 @@ function Populate-AppsTreeView {
         # Lookarounds no lugar de \b: nomes como "Notepad++" passam a casar corretamente.
         function New-AppNode($appName, $categoryNode, $chocoPackage, [bool]$isCustom = $false, [bool]$isShared = $false) {
             $node = New-Object System.Windows.Forms.TreeNode("$appName")
-            $node.ImageIndex = 0; $node.SelectedImageIndex = 0   # botao executar
             $node.Tag = $appName   # nome original: usado para localizar a tarefa mesmo apos o texto ser anotado
             $pkgKey = if ($chocoPackage) { "$chocoPackage".ToLower() } else { $null }
 
@@ -1276,6 +1373,8 @@ function Populate-AppsTreeView {
                 $node.ForeColor = (Get-AZSemanticColor 'Warn')
             }
             if ($isShared) { $node.Text += " [compartilhado]" } elseif ($isCustom) { $node.Text += " [personalizado]" }
+            $ii = Get-AZAppIconIndex $appName $false ([bool]($match -or $chocoVersion))
+            $node.ImageIndex = $ii; $node.SelectedImageIndex = $ii
             $categoryNode.Nodes.Add($node) | Out-Null
         }
 
@@ -1292,11 +1391,13 @@ function Populate-AppsTreeView {
         foreach ($s in @($script:config.WebShortcuts)) {
             $sn = New-Object System.Windows.Forms.TreeNode($(if ($s.Shared) { "Criar Atalho: $($s.Name) [compartilhado]" } elseif ($s.Custom) { "Criar Atalho: $($s.Name) [personalizado]" } else { "Criar Atalho: $($s.Name)" }))
             $sn.Tag = "Criar Atalho: $($s.Name)"
-            $sn.ImageIndex = 0; $sn.SelectedImageIndex = 0
+            $si = Get-AZAppIconIndex "$($s.Name)" $true
+            $sn.ImageIndex = $si; $sn.SelectedImageIndex = $si
             $shortcuts.Nodes.Add($sn) | Out-Null
         }
 
         foreach ($c in @($recomm, $optional, $remoteAccess, $shortcuts)) { $c.ImageIndex = 1; $c.SelectedImageIndex = 1 }
+        if (Get-Command Set-AZTreeRunIcons -ErrorAction SilentlyContinue) { Set-AZTreeRunIcons }
         $appsTreeView.Nodes.AddRange(@($recomm, $optional, $remoteAccess, $shortcuts))
         $appsTreeView.ExpandAll()
         if ($appsTreeView.Nodes.Count -gt 0) { $appsTreeView.Nodes[0].EnsureVisible() }

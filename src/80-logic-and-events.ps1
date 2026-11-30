@@ -75,8 +75,8 @@ function Set-AZTreeRunIcons {
     if (-not $appsTreeView) { return }
     try {
         $il = New-Object System.Windows.Forms.ImageList
-        $il.ColorDepth = [System.Windows.Forms.ColorDepth]::Depth32Bit; $il.ImageSize = New-Object System.Drawing.Size(20, 18)
-        $bmp = New-Object System.Drawing.Bitmap(20, 18, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $il.ColorDepth = [System.Windows.Forms.ColorDepth]::Depth32Bit; $il.ImageSize = New-Object System.Drawing.Size(40, 18)
+        $bmp = New-Object System.Drawing.Bitmap(40, 18, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'
         $brush = New-Object System.Drawing.SolidBrush($script:themeColors.Accent)
         $g.FillRectangle($brush, 1, 2, 18, 14)
@@ -86,8 +86,17 @@ function Set-AZTreeRunIcons {
         $g.DrawString([string][char]0x25B6, $font, $fg, (New-Object System.Drawing.RectangleF(1, 2, 18, 14)), $sf)
         $g.Dispose(); $brush.Dispose(); $fg.Dispose(); $font.Dispose(); $sf.Dispose()
         [void]$il.Images.Add($bmp)
-        [void]$il.Images.Add((New-Object System.Drawing.Bitmap(20, 18, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)))
-        $old = $appsTreeView.ImageList; $appsTreeView.ImageList = $il; if ($old) { $old.Dispose() }
+        [void]$il.Images.Add((New-Object System.Drawing.Bitmap(40, 18, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)))
+        # indice 2..: botao executar + icone do programa (20 px de play, 2 de espaco, 16 do icone)
+        foreach ($key in @($script:azAppIconOrder)) {
+            $rec = $script:azAppIconBase[$key]
+            if ($rec.Kind -eq 'glyph') { $rec.Bmp.Dispose(); $rec.Bmp = New-AZGlyphBitmap $rec.Code }   # recolore conforme o tema
+            $comp = New-Object System.Drawing.Bitmap(40, 18, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $cg = [System.Drawing.Graphics]::FromImage($comp)
+            $cg.DrawImage($bmp, 0, 0, 20, 18); $cg.DrawImage($rec.Bmp, 22, 1, 16, 16); $cg.Dispose()
+            [void]$il.Images.Add($comp)
+        }
+        $old =$appsTreeView.ImageList; $appsTreeView.ImageList = $il; if ($old) { $old.Dispose() }
     } catch { }
 }
 
@@ -95,7 +104,7 @@ $appsTreeView.Add_MouseDown({
     param($sender, $e)
     if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
     $h = $sender.HitTest($e.X, $e.Y)
-    if ($h.Node -and $h.Location -eq [System.Windows.Forms.TreeViewHitTestLocations]::Image -and $h.Node.Nodes.Count -eq 0) {
+    if ($h.Node -and $h.Location -eq [System.Windows.Forms.TreeViewHitTestLocations]::Image -and $h.Node.Nodes.Count -eq 0 -and $e.X -lt ($h.Node.Bounds.X - 20)) {
         $name = if ($h.Node.Tag) { [string]$h.Node.Tag } else { $h.Node.Text }
         $def = if ($script:appTasks.Contains($name)) { $script:appTasks[$name] } elseif ($script:shortcutTasks.Contains($name)) { $script:shortcutTasks[$name] } else { $null }
         Invoke-AZRunSingle $name $def

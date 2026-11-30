@@ -7138,6 +7138,82 @@ function Invoke-AZTemplate($Template) {
     Start-Execution -CustomTasks $r.Tasks
 }
 
+# ---------- Painel "Este computador" (modelo, serial, usuario, Windows, hardware) ----------
+$script:azMachineInfoWork = {
+    $ErrorActionPreference = 'SilentlyContinue'
+    $cs = Get-CimInstance Win32_ComputerSystem; $bios = Get-CimInstance Win32_BIOS; $os = Get-CimInstance Win32_OperatingSystem
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1; $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $ip = (Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Where-Object { $_.DefaultIPGateway } | Select-Object -First 1)
+    $bit = $null; try { $bit = (Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter "DriveLetter='C:'" -ErrorAction Stop | Select-Object -First 1).ProtectionStatus } catch {}
+    $tpm = $null; try { $tpm = Get-Tpm -ErrorAction Stop } catch {}
+    [pscustomobject]@{
+        Manufacturer = "$($cs.Manufacturer)"; Model = "$($cs.Model)"; Serial = "$($bios.SerialNumber)"; Bios = "$($bios.SMBIOSBIOSVersion)"
+        Host = "$($cs.Name)"; Domain = $(if ($cs.PartOfDomain) { "$($cs.Domain)" } else { "Grupo: $($cs.Domain)" }); ConsoleUser = "$($cs.UserName)"
+        Windows = "$($cv.ProductName -replace 'Windows 10','Windows 11') $($cv.DisplayVersion) (build $($cv.CurrentBuild).$($cv.UBR))"
+        Cpu = ("$($cpu.Name)" -replace '\s+', ' ').Trim(); RamGB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+        DiskFreeGB = [math]::Round($disk.FreeSpace / 1GB, 0); DiskTotalGB = [math]::Round($disk.Size / 1GB, 0)
+        Ip = $(if ($ip) { "$(@($ip.IPAddress | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' })[0])" } else { '' }); Boot = $os.LastBootUpTime
+        BitLocker = $(if ($null -eq $bit) { '?' } elseif ([int]$bit -eq 1) { 'ativo' } else { 'desligado' })
+        Tpm = $(if ($tpm) { if ($tpm.TpmPresent) { if ($tpm.TpmReady) { 'pronto' } else { 'presente' } } else { 'ausente' } } else { '?' })
+    }
+}
+
+function Get-AZMachineInfoLines {
+    $i = $script:azMachineInfo
+    if (-not $i) { return @("Carregando informações do computador...", "", "") }
+    $up = if ($i.Boot) { $s = (Get-Date) - [datetime]$i.Boot; "{0}d {1}h" -f [int][math]::Floor($s.TotalDays), $s.Hours } else { '?' }
+    $user = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { "$($env:USERNAME)" }
+    $c1 = @("Modelo:  $(if ("$($i.Model)" -like "$($i.Manufacturer)*") { $i.Model } else { "$($i.Manufacturer) $($i.Model)" })", "Serial:  $($i.Serial)", "BIOS:  $($i.Bios)", "Nome:  $($i.Host)") -join "`n"
+    $c2 = @("Usuário:  $user", "Domínio:  $($i.Domain)", "IP:  $($i.Ip)", "Ligado há:  $up") -join "`n"
+    $c3 = @("Windows:  $($i.Windows)", "CPU:  $($i.Cpu)", "RAM:  $($i.RamGB) GB    Disco C:  $($i.DiskFreeGB) livres de $($i.DiskTotalGB) GB", "BitLocker:  $($i.BitLocker)    TPM:  $($i.Tpm)") -join "`n"
+    return @($c1, $c2, $c3)
+}
+
+function Update-AZMachineInfoPanel {
+    $p = $script:homePanel; if (-not $p) { return }
+    $card = $p.Controls | Where-Object { $_.Name -eq 'AZHomeInfo' } | Select-Object -First 1
+    if (-not $card) { return }
+    $cols = @(Get-AZMachineInfoLines)
+    $n = 0; foreach ($l in @($card.Controls | Where-Object { $_.Tag -eq 'AZInfoCol' } | Sort-Object Left)) { $l.Text = "$($cols[$n])"; $n++ }
+}
+
+function Request-AZMachineInfo([switch]$Force) {
+    if ($script:azMachineInfoBusy) { return }
+    if ($script:azMachineInfo -and -not $Force) { return }
+    $script:azMachineInfoBusy = $true
+    Start-AZAsync -Work $script:azMachineInfoWork -OnDone {
+        param($r)
+        $script:azMachineInfoBusy = $false
+        $v = @($r | Where-Object { $_ }) | Select-Object -First 1
+        if ($v) { $script:azMachineInfo = $v; Update-AZMachineInfoPanel }
+    } -OnError { param($m) $script:azMachineInfoBusy = $false; Update-Status "AVISO: não foi possível ler os dados do computador: $m" }
+}
+
+function New-AZMachineInfoCard {
+    $card = New-Object System.Windows.Forms.Panel
+    $card.Name = 'AZHomeInfo'; $card.Height = 96; $card.Margin = New-Object System.Windows.Forms.Padding(6, 4, 6, 6)
+    $card.BorderStyle = 'FixedSingle'; $card.Padding = New-Object System.Windows.Forms.Padding(8, 6, 8, 4)
+    $cols = @(Get-AZMachineInfoLines)
+    foreach ($k in 0..2) {
+        $l = New-Object System.Windows.Forms.Label; $l.Tag = 'AZInfoCol'; $l.AutoSize = $false; $l.AutoEllipsis = $true
+        $l.Font = New-Object System.Drawing.Font("Segoe UI", 9); $l.Text = "$($cols[$k])"; $l.Top = 6; $l.Height = 84
+        $card.Controls.Add($l)
+    }
+    $btn = New-Object System.Windows.Forms.Button; $btn.Text = "Copiar"; $btn.Tag = 'AZInfoBtn'; $btn.Size = New-Object System.Drawing.Size(70, 24)
+    $btn.Add_Click({
+        try {
+            $card = $this.Parent
+            $txt = (@($card.Controls | Where-Object { $_.Tag -eq 'AZInfoCol' } | Sort-Object Left | ForEach-Object { $_.Text }) -join "`n") -replace '\s{2,}', ' '
+            [System.Windows.Forms.Clipboard]::SetText($txt); Update-Status "Dados do computador copiados para a área de transferência."
+        } catch { }
+    })
+    $btn2 = New-Object System.Windows.Forms.Button; $btn2.Text = "Atualizar"; $btn2.Tag = 'AZInfoBtn'; $btn2.Size = New-Object System.Drawing.Size(70, 24)
+    $btn2.Add_Click({ Request-AZMachineInfo -Force })
+    $card.Controls.AddRange(@($btn, $btn2))
+    return $card
+}
+
 function Update-AZHomeLayout {
     # Cabecalhos na largura toda e botoes que dividem a linha igualmente (nunca ficam cortados na lateral)
     $p = $script:homePanel
@@ -7148,6 +7224,15 @@ function Update-AZHomeLayout {
     try {
         foreach ($c in $p.Controls) {
             if ($c.Tag -eq "AZHeader") { $c.Width = [math]::Max(300, $avail - 12); continue }
+            if ($c.Name -eq "AZHomeInfo") {
+                $c.Width = [math]::Max(300, $avail - 12)
+                $inner = $c.ClientSize.Width - 16 - 84
+                $w1 = [int]($inner * 0.28); $w2 = [int]($inner * 0.24); $w3 = $inner - $w1 - $w2
+                $x = 8; $n = 0
+                foreach ($l in @($c.Controls | Where-Object { $_.Tag -eq 'AZInfoCol' } | Sort-Object Left)) { $l.Left = $x; $l.Width = @($w1, $w2, $w3)[$n]; $x += $l.Width + 6; $n++ }
+                $by = 6; foreach ($b in @($c.Controls | Where-Object { $_.Tag -eq 'AZInfoBtn' })) { $b.Left = $c.ClientSize.Width - 78; $b.Top = $by; $by += 30 }
+                continue
+            }
             $g = $groups["$($c.Name)"]
             if ($g) {
                 $cols = [math]::Max(1, [math]::Floor($avail / ($g.Min + 12)))
@@ -7192,6 +7277,9 @@ function Build-AZHome {
             $l.Margin = New-Object System.Windows.Forms.Padding(6, 10, 6, 2); $l.TextAlign = 'BottomLeft'
             $p.Controls.Add($l)   # largura total: forca a quebra de linha sem SetFlowBreak (que deixava um vao grande)
         }
+        & $addHeader "Este computador"
+        $p.Controls.Add((New-AZMachineInfoCard))
+        Request-AZMachineInfo
         & $addHeader "Templates de ação  (um clique executa a lista de tarefas)"
         $hidden = @(@($script:settings.HomeHidden) | ForEach-Object { ConvertTo-AZPlain "$_" })
         $anyShown = $false
@@ -7570,6 +7658,13 @@ function Open-AZUrl([string]$Url) {
 }
 
 # ---------- apresentacao ----------
+function Get-AZVersionFromText([string]$Text) {
+    # titulos do Windows Update/Catalogo trazem a versao no fim ("Intel - Net - 22.250.1.2"): pega a ultima sequencia a.b.c[.d]
+    $m = [regex]::Matches("$Text", '\d+(?:\.\d+){2,3}')
+    if ($m.Count -gt 0) { return $m[$m.Count - 1].Value }
+    return ""
+}
+
 function Get-AZDriverUpdateFor($Row) {
     $hw = "$($Row.HardwareId)".ToLower()
     if (-not $hw) { return $null }
@@ -7623,9 +7718,12 @@ function Update-AZDriversList {
                   elseif (-not $script:drvChecked) { "Não verificado" }
                   elseif ($years -ne $null -and $years -gt 3 -and -not $isMs) { "Antigo ($years anos) - confira no fabricante" }
                   else { "Sem atualização no Windows Update" }
+        $newVer = ""; $newDate = ""
+        if ($upd) { $newVer = Get-AZVersionFromText $upd.Title; if (-not $newVer) { $newVer = "(ver título)" }; $newDate = $upd.VerDate.ToString('dd/MM/yyyy') }
         $it = New-Object System.Windows.Forms.ListViewItem("$($d.Name)")
         [void]$it.SubItems.Add("$($d.Class)"); [void]$it.SubItems.Add("$($d.Manufacturer)"); [void]$it.SubItems.Add("$($d.Version)")
         [void]$it.SubItems.Add($(if ($d.Date) { ([datetime]$d.Date).ToString('dd/MM/yyyy') } else { '' }))
+        [void]$it.SubItems.Add($newVer); [void]$it.SubItems.Add($newDate)
         [void]$it.SubItems.Add($(if ($years -ne $null) { "$years a" } else { '' })); [void]$it.SubItems.Add($status)
         $it.Tag = @{ Row = $d; Update = $upd }
         if ($upd) { $it.ForeColor = Get-AZSemanticColor 'Warn'; $withUpd++ }
@@ -7744,11 +7842,30 @@ function Show-AZDriverCatalog {
     $bSearch = New-AZUiButton "Buscar" 650 12 100
     $ui.Info = New-AZUiLabel "Instalado: v$($row.Version) de $(if ($row.Date) { ([datetime]$row.Date).ToString('dd/MM/yyyy') } else { '?' }). Os resultados mais novos que o instalado aparecem em destaque." 15 45 860
     $ui.List = New-Object System.Windows.Forms.ListView
-    $ui.List.View = "Details"; $ui.List.FullRowSelect = $true; $ui.List.HideSelection = $false; $ui.List.Location = New-Object System.Drawing.Point(15, 75); $ui.List.Size = New-Object System.Drawing.Size(860, 380)
+    $ui.List.View = "Details"; $ui.List.FullRowSelect = $true; $ui.List.HideSelection = $false; $ui.List.Location = New-Object System.Drawing.Point(15, 75); $ui.List.Size = New-Object System.Drawing.Size(860, 310)
     foreach ($c in @(@('Título', 380), @('Classe', 120), @('Atualizado', 85), @('Versão', 100), @('Tamanho', 70), @('Comparado ao instalado', 90))) { [void]$ui.List.Columns.Add($c[0], $c[1]) }
+    # Comparacao lado a lado: instalado x selecionado (para validar antes de baixar)
+    $ui.Cmp = New-Object System.Windows.Forms.Label
+    $ui.Cmp.Location = New-Object System.Drawing.Point(15, 392); $ui.Cmp.Size = New-Object System.Drawing.Size(860, 66); $ui.Cmp.BorderStyle = 'FixedSingle'
+    $ui.Cmp.Font = New-Object System.Drawing.Font("Consolas", 9); $ui.Cmp.Padding = New-Object System.Windows.Forms.Padding(6, 3, 6, 3)
+    $ui.Cmp.Text = "Selecione um resultado para comparar com o driver instalado."
     $ui.Status = New-AZUiLabel "" 15 462 860
     $bDown = New-AZUiButton "Baixar selecionado" 15 490 170; $bClose = New-AZUiButton "Fechar" 775 490 100
-    $dlg.Controls.AddRange(@($ui.Query, $bSearch, $ui.Info, $ui.List, $ui.Status, $bDown, $bClose))
+    $dlg.Controls.AddRange(@($ui.Query, $bSearch, $ui.Info, $ui.List, $ui.Cmp, $ui.Status, $bDown, $bClose))
+    $ui.List.Add_SelectedIndexChanged({
+        $u = $script:drvCat; $s = $u.List.SelectedItems | Select-Object -First 1
+        if (-not $s) { return }
+        $x = $s.Tag; $r = $u.Row
+        $curD = if ($r.Date) { ([datetime]$r.Date).ToString('dd/MM/yyyy') } else { '?' }
+        $newD = if ($x.Date) { $x.Date.ToString('dd/MM/yyyy') } else { '?' }
+        $nv = if ("$($x.Version)") { "$($x.Version)" } else { Get-AZVersionFromText $x.Title }
+        $w = 22
+        $u.Cmp.Text = ("{0,-8}{1,-$w}{2,-14}{3}" -f '', 'VERSÃO', 'DATA', 'FABRICANTE/PROVEDOR') + "`n" +
+                      ("{0,-8}{1,-$w}{2,-14}{3}" -f 'ATUAL', "$($r.Version)", $curD, "$($r.Provider)") + "`n" +
+                      ("{0,-8}{1,-$w}{2,-14}{3}" -f 'NOVO', $nv, $newD, "$($x.Class)")
+        $iv = $null; $nvv = $null
+        if ([version]::TryParse("$($r.Version)", [ref]$iv) -and [version]::TryParse($nv, [ref]$nvv)) { $u.Cmp.ForeColor = if ($nvv -gt $iv) { Get-AZSemanticColor 'Warn' } else { Get-AZSemanticColor 'Info' } }
+    })
 
     $bSearch.Add_Click({
         $u = $script:drvCat; $u.Status.Text = "Buscando no Catálogo (pode levar alguns segundos)..."; $u.List.Items.Clear()
@@ -7831,7 +7948,7 @@ function Build-AZDriversTab {
 
     $lv = New-Object System.Windows.Forms.ListView
     $lv.Dock = "Fill"; $lv.View = "Details"; $lv.FullRowSelect = $true; $lv.CheckBoxes = $true; $lv.HideSelection = $false; $lv.GridLines = $true
-    foreach ($c in @(@('Dispositivo', 270), @('Classe', 100), @('Fabricante', 160), @('Versão', 120), @('Data', 85), @('Idade', 60), @('Status', 420))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    foreach ($c in @(@('Dispositivo', 270), @('Classe', 100), @('Fabricante', 160), @('Versão atual', 110), @('Data atual', 80), @('Versão nova', 110), @('Data nova', 80), @('Idade', 55), @('Status', 360))) { [void]$lv.Columns.Add($c[0], $c[1]) }
     $script:drvList = $lv
     # so quem tem atualizacao disponivel pode ser marcado
     $lv.Add_ItemCheck({ param($s, $e) $it = $s.Items[$e.Index]; if ($e.NewValue -eq [System.Windows.Forms.CheckState]::Checked -and -not $it.Tag.Update) { $e.NewValue = [System.Windows.Forms.CheckState]::Unchecked } })

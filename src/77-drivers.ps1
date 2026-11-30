@@ -211,22 +211,12 @@ function Update-AZDriversList {
                   elseif ($years -ne $null -and $years -gt 3 -and -not $isMs) { "Antigo ($years anos) - confira no fabricante" }
                   else { "Sem atualização no Windows Update" }
         $newVer = ""; $newDate = ""
-        if ($upd) { $newVer = Get-AZVersionFromText $upd.Title; if (-not $newVer) { $newVer = "(ver tÃ­tulo)" }; $newDate = $upd.VerDate.ToString('dd/MM/yyyy') }
+        if ($upd) { $newVer = Get-AZVersionFromText $upd.Title; if (-not $newVer) { $newVer = "(ver título)" }; $newDate = $upd.VerDate.ToString('dd/MM/yyyy') }
         $it = New-Object System.Windows.Forms.ListViewItem("$($d.Name)")
         [void]$it.SubItems.Add("$($d.Class)"); [void]$it.SubItems.Add("$($d.Manufacturer)"); [void]$it.SubItems.Add("$($d.Version)")
         [void]$it.SubItems.Add($(if ($d.Date) { ([datetime]$d.Date).ToString('dd/MM/yyyy') } else { '' }))
         [void]$it.SubItems.Add($newVer); [void]$it.SubItems.Add($newDate)
-        [void]$it.SubItems.Add($(if ($years -ne $null) { "$years a" } else { '' })); [void]$it.SubItems.Add($status)'
-Rep "@('VersÃ£o', 120), @('Data', 85), @('Idade', 60), @('Status', 420)" "@('VersÃ£o atual', 110), @('Data atual', 80), @('VersÃ£o nova', 110), @('Data nova', 80), @('Idade', 55), @('Status', 360)"
-# dialogo do catalogo: painel lado a lado
-Rep '$ui.List.Size = New-Object System.Drawing.Size(860, 380)' '$ui.List.Size = New-Object System.Drawing.Size(860, 310)'
-Rep '    $ui.Status = New-AZUiLabel "" 15 462 860' @'
-    # Comparacao lado a lado: instalado x selecionado (para validar antes de baixar)
-    $ui.Cmp = New-Object System.Windows.Forms.Label
-    $ui.Cmp.Location = New-Object System.Drawing.Point(15, 392); $ui.Cmp.Size = New-Object System.Drawing.Size(860, 66); $ui.Cmp.BorderStyle = 'FixedSingle'
-    $ui.Cmp.Font = New-Object System.Drawing.Font("Consolas", 9); $ui.Cmp.Padding = New-Object System.Windows.Forms.Padding(6, 3, 6, 3)
-    $ui.Cmp.Text = "Selecione um resultado para comparar com o driver instalado."
-    $ui.Status = New-AZUiLabel "" 15 462 860
+        [void]$it.SubItems.Add($(if ($years -ne $null) { "$years a" } else { '' })); [void]$it.SubItems.Add($status)
         $it.Tag = @{ Row = $d; Update = $upd }
         if ($upd) { $it.ForeColor = Get-AZSemanticColor 'Warn'; $withUpd++ }
         elseif ($script:drvChecked -and $years -ne $null -and $years -gt 3 -and -not $isMs) { $it.ForeColor = Get-AZSemanticColor 'Info'; $old++ }
@@ -344,8 +334,13 @@ function Show-AZDriverCatalog {
     $bSearch = New-AZUiButton "Buscar" 650 12 100
     $ui.Info = New-AZUiLabel "Instalado: v$($row.Version) de $(if ($row.Date) { ([datetime]$row.Date).ToString('dd/MM/yyyy') } else { '?' }). Os resultados mais novos que o instalado aparecem em destaque." 15 45 860
     $ui.List = New-Object System.Windows.Forms.ListView
-    $ui.List.View = "Details"; $ui.List.FullRowSelect = $true; $ui.List.HideSelection = $false; $ui.List.Location = New-Object System.Drawing.Point(15, 75); $ui.List.Size = New-Object System.Drawing.Size(860, 380)
+    $ui.List.View = "Details"; $ui.List.FullRowSelect = $true; $ui.List.HideSelection = $false; $ui.List.Location = New-Object System.Drawing.Point(15, 75); $ui.List.Size = New-Object System.Drawing.Size(860, 310)
     foreach ($c in @(@('Título', 380), @('Classe', 120), @('Atualizado', 85), @('Versão', 100), @('Tamanho', 70), @('Comparado ao instalado', 90))) { [void]$ui.List.Columns.Add($c[0], $c[1]) }
+    # Comparacao lado a lado: instalado x selecionado (para validar antes de baixar)
+    $ui.Cmp = New-Object System.Windows.Forms.Label
+    $ui.Cmp.Location = New-Object System.Drawing.Point(15, 392); $ui.Cmp.Size = New-Object System.Drawing.Size(860, 66); $ui.Cmp.BorderStyle = 'FixedSingle'
+    $ui.Cmp.Font = New-Object System.Drawing.Font("Consolas", 9); $ui.Cmp.Padding = New-Object System.Windows.Forms.Padding(6, 3, 6, 3)
+    $ui.Cmp.Text = "Selecione um resultado para comparar com o driver instalado."
     $ui.Status = New-AZUiLabel "" 15 462 860
     $bDown = New-AZUiButton "Baixar selecionado" 15 490 170; $bClose = New-AZUiButton "Fechar" 775 490 100
     $dlg.Controls.AddRange(@($ui.Query, $bSearch, $ui.Info, $ui.List, $ui.Cmp, $ui.Status, $bDown, $bClose))
@@ -357,7 +352,7 @@ function Show-AZDriverCatalog {
         $newD = if ($x.Date) { $x.Date.ToString('dd/MM/yyyy') } else { '?' }
         $nv = if ("$($x.Version)") { "$($x.Version)" } else { Get-AZVersionFromText $x.Title }
         $w = 22
-        $u.Cmp.Text = ("{0,-8}{1,-$w}{2,-14}{3}" -f '', 'VERSÃƒO', 'DATA', 'FABRICANTE/PROVEDOR') + "`n" +
+        $u.Cmp.Text = ("{0,-8}{1,-$w}{2,-14}{3}" -f '', 'VERSÃO', 'DATA', 'FABRICANTE/PROVEDOR') + "`n" +
                       ("{0,-8}{1,-$w}{2,-14}{3}" -f 'ATUAL', "$($r.Version)", $curD, "$($r.Provider)") + "`n" +
                       ("{0,-8}{1,-$w}{2,-14}{3}" -f 'NOVO', $nv, $newD, "$($x.Class)")
         $iv = $null; $nvv = $null
@@ -445,7 +440,7 @@ function Build-AZDriversTab {
 
     $lv = New-Object System.Windows.Forms.ListView
     $lv.Dock = "Fill"; $lv.View = "Details"; $lv.FullRowSelect = $true; $lv.CheckBoxes = $true; $lv.HideSelection = $false; $lv.GridLines = $true
-    foreach ($c in @(@('Dispositivo', 270), @('Classe', 100), @('Fabricante', 160), @('Versão', 120), @('Data', 85), @('Idade', 60), @('Status', 420))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    foreach ($c in @(@('Dispositivo', 270), @('Classe', 100), @('Fabricante', 160), @('Versão atual', 110), @('Data atual', 80), @('Versão nova', 110), @('Data nova', 80), @('Idade', 55), @('Status', 360))) { [void]$lv.Columns.Add($c[0], $c[1]) }
     $script:drvList = $lv
     # so quem tem atualizacao disponivel pode ser marcado
     $lv.Add_ItemCheck({ param($s, $e) $it = $s.Items[$e.Index]; if ($e.NewValue -eq [System.Windows.Forms.CheckState]::Checked -and -not $it.Tag.Update) { $e.NewValue = [System.Windows.Forms.CheckState]::Unchecked } })

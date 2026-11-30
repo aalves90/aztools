@@ -654,6 +654,66 @@ function Invoke-AZGit {
     return (Invoke-NativeCapture -FilePath $git.Source -Arguments $a.ToArray() -TimeoutSec $TimeoutSec -Environment (Get-AZGitEnv))
 }
 
+# --- Chave SSH do git: importar um arquivo existente, gerar uma nova ou copiar a chave publica (para cadastrar no GitHub) ---
+function Get-AZKeyDir {
+    $d = Join-Path $env:LOCALAPPDATA "AZTools\keys"
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -Path $d -ItemType Directory -Force | Out-Null }
+    return $d
+}
+
+function Protect-AZKeyFile([string]$Path) {
+    # o OpenSSH recusa chave privada legivel por outros usuarios: deixa so o usuario atual (e SYSTEM) com acesso
+    & icacls.exe $Path /inheritance:r /grant:r "$($env:USERDOMAIN)\$($env:USERNAME):(F)" "*S-1-5-18:(F)" | Out-Null
+}
+
+function Get-AZSshKeygen {
+    $c = Get-Command ssh-keygen.exe -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    foreach ($p in @("$env:ProgramFiles\Git\usr\bin\ssh-keygen.exe", "${env:ProgramFiles(x86)}\Git\usr\bin\ssh-keygen.exe")) { if (Test-Path -LiteralPath $p) { return $p } }
+    return $null
+}
+
+function Import-AZSshKey([string]$Source) {
+    # copia a chave privada escolhida para a pasta protegida do AZTools e devolve o novo caminho
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw "Arquivo não encontrado: $Source" }
+    $fi = Get-Item -LiteralPath $Source
+    if ($fi.Length -gt 20KB) { throw "O arquivo é grande demais para ser uma chave SSH." }
+    $text = [System.IO.File]::ReadAllText($Source)
+    if ($text -notmatch '-----BEGIN [A-Z ]*PRIVATE KEY-----') { throw "Esse arquivo não parece uma chave SSH privada (esperado: '-----BEGIN ... PRIVATE KEY-----'). Não escolha o arquivo .pub." }
+    $dest = Join-Path (Get-AZKeyDir) "aztools_git"
+    if (Test-Path -LiteralPath $dest) { & icacls.exe $dest /grant:r "$($env:USERDOMAIN)\$($env:USERNAME):(F)" | Out-Null }
+    $lf = $text -replace "`r`n", "`n"; if (-not $lf.EndsWith("`n")) { $lf += "`n" }   # o OpenSSH exige quebras de linha LF e termino em nova linha
+    [System.IO.File]::WriteAllText($dest, $lf, (New-Object System.Text.UTF8Encoding($false)))
+    Protect-AZKeyFile $dest
+    $pubSrc = "$Source.pub"
+    if (Test-Path -LiteralPath $pubSrc) { Copy-Item -LiteralPath $pubSrc -Destination "$dest.pub" -Force }
+    return $dest
+}
+
+function New-AZSshKey {
+    # gera um par ed25519 sem senha na pasta protegida; devolve o caminho da chave privada
+    $kg = Get-AZSshKeygen
+    if (-not $kg) { throw "ssh-keygen não encontrado. Instale o 'Cliente OpenSSH' do Windows ou o Git for Windows." }
+    $dest = Join-Path (Get-AZKeyDir) "aztools_git"
+    foreach ($f in @($dest, "$dest.pub")) { if (Test-Path -LiteralPath $f) { & icacls.exe $f /grant:r "$($env:USERDOMAIN)\$($env:USERNAME):(F)" | Out-Null; Remove-Item -LiteralPath $f -Force } }
+    $r = Invoke-NativeCapture -FilePath $kg -Arguments @('-t', 'ed25519', '-N', '', '-C', "aztools@$($env:COMPUTERNAME)", '-f', $dest) -TimeoutSec 30
+    if ($r.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $dest)) { throw "ssh-keygen falhou: $((@($r.ErrLines) + @($r.Lines) | Where-Object { $_ } | Select-Object -Last 2) -join ' ')" }
+    Protect-AZKeyFile $dest
+    return $dest
+}
+
+function Get-AZSshPublicKey([string]$KeyPath) {
+    # le a chave publica ao lado da privada; se nao houver .pub, deriva da privada com ssh-keygen -y
+    if (-not $KeyPath -or -not (Test-Path -LiteralPath $KeyPath)) { throw "Escolha, importe ou gere a chave SSH primeiro." }
+    if (Test-Path -LiteralPath "$KeyPath.pub") { return ([System.IO.File]::ReadAllText("$KeyPath.pub")).Trim() }
+    $kg = Get-AZSshKeygen
+    if (-not $kg) { throw "Não há arquivo .pub e o ssh-keygen não foi encontrado para derivar a chave pública." }
+    $r = Invoke-NativeCapture -FilePath $kg -Arguments @('-y', '-f', $KeyPath) -TimeoutSec 20
+    $pub = @($r.Lines | Where-Object { $_ -match '^(ssh-|ecdsa-)' }) | Select-Object -First 1
+    if ($r.ExitCode -ne 0 -or -not $pub) { throw "Não foi possível obter a chave pública (a chave pode ter senha)." }
+    return "$pub".Trim()
+}
+
 function Test-AZGitConnection {
     # Usada pelo Configurador com os valores digitados na tela (ainda nao salvos)
     param([string]$Url, [string]$Branch, [string]$KeyPath)
@@ -718,7 +778,7 @@ function Invoke-AZLogin {
         Save-AZDraft
         Update-AZAccessUi; Refresh-AZSoftwareList
         Update-Status "Administrador '$($r.User)' criado e salvo neste PC (ainda não publicado no git)."
-        if (Confirm-Action "Administrador '$($r.User)' criado e salvo neste computador.`n`nPara que ele valha para todos (e o AZTools não peca para criar de novo em outras máquinas), precisa ser PUBLICADO no repositório git agora.`n`nPublicar agora?") { Publish-AZSharedConfig }
+        Publish-AZAdminChange "administrador '$($r.User)' criado"
         return
     }
     $r = Show-AZCredentialDialog -Title "Entrar como administrador" -Mode Login
@@ -750,13 +810,25 @@ function Invoke-AZLogout {
     Update-Status "Sessão encerrada: perfil Usuário.$(if ($pending) { ' Alteracoes nao publicadas continuam salvas neste PC.' })"
 }
 
+function Publish-AZAdminChange([string]$What) {
+    # Mudancas em administradores valem para todos so depois de publicadas: publica na hora (sem pedir confirmacao).
+    # Se o git nao estiver configurado/falhar, o rascunho continua salvo neste PC e o aviso de pendencia aparece.
+    if (-not "$($script:settings.GitRemoteUrl)".Trim() -and -not "$($script:settings.RepoPath)".Trim()) {
+        Update-Status "AVISO: Administradores: $What, mas o repositório git não está configurado (Configurações > Repositório Git). A alteração ficou salva só neste PC, PENDENTE de publicação."
+        return
+    }
+    Update-Status "Administradores: $What. Publicando no repositório para valer em todos os computadores..."
+    Publish-AZSharedConfig -Auto
+}
+
 function Publish-AZSharedConfig {
+    param([switch]$Auto)
     if (-not (Test-AZIsAdmin)) { return }
     $d = Get-AZDraft
     if (@($d.Admins).Count -eq 0) { [System.Windows.Forms.MessageBox]::Show($form, "Cadastre pelo menos um administrador antes de publicar.", "Publicar", "OK", "Warning") | Out-Null; return }
     $branch = "$($script:settings.GitBranch)".Trim(); if (-not $branch) { $branch = 'main' }
     $remote = "$($script:settings.GitRemoteUrl)".Trim()
-    if (-not (Confirm-Action "Publicar a configuração compartilhada no repositório?`n`nRepositorio: $(if ($remote) { $remote } else { '(pasta local configurada)' })`nBranch: $branch`n`nSera feito: pull, commit e push de shared-config.json e shared-config.json.sha256.`n(Endereço, chave e branch ficam em Configurações > Repositório Git.)")) { return }
+    if (-not $Auto -and -not (Confirm-Action "Publicar a configuração compartilhada no repositório?`n`nRepositorio: $(if ($remote) { $remote } else { '(pasta local configurada)' })`nBranch: $branch`n`nSera feito: pull, commit e push de shared-config.json e shared-config.json.sha256.`n(Endereço, chave e branch ficam em Configurações > Repositório Git.)")) { return }
 
     Save-AZDraft   # garante que nada se perde se o git falhar
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
@@ -781,7 +853,7 @@ function Publish-AZSharedConfig {
                 [void](Set-AZSharedFromText $existingText $true)
                 Clear-AZDraft; Refresh-AZSoftwareList
                 Update-Status "O repositório já tem exatamente esta configuração: nada a publicar."
-                [System.Windows.Forms.MessageBox]::Show($form, "O repositório já está atualizado com esta configuração. Nada novo para publicar.", "Publicar", "OK", "Information") | Out-Null
+                if (-not $Auto) { [System.Windows.Forms.MessageBox]::Show($form, "O repositório já está atualizado com esta configuração. Nada novo para publicar.", "Publicar", "OK", "Information") | Out-Null }
                 return
             }
         }
@@ -812,7 +884,7 @@ function Publish-AZSharedConfig {
         Clear-AZDraft
         Refresh-AZSoftwareList
         Update-Status "Configuração compartilhada PUBLICADA no git. Os demais usuários recebem ao abrir o AZTools."
-        [System.Windows.Forms.MessageBox]::Show($form, "Configuração publicada com sucesso no repositório (branch $branch).`n`nOs demais usuários recebem ao abrir o AZTools (o GitHub pode levar alguns minutos para refletir).", "Publicar", "OK", "Information") | Out-Null
+        if (-not $Auto) { [System.Windows.Forms.MessageBox]::Show($form, "Configuração publicada com sucesso no repositório (branch $branch).`n`nOs demais usuários recebem ao abrir o AZTools (o GitHub pode levar alguns minutos para refletir).", "Publicar", "OK", "Information") | Out-Null }
     } catch {
         Update-Status "ERRO ao publicar: $($_.Exception.Message)"
         [System.Windows.Forms.MessageBox]::Show($form, "Não foi possível publicar no git.`n`n$($_.Exception.Message)`n`nNada foi perdido: o rascunho (admins e itens) continua salvo neste PC.`nConfira endereço, chave SSH e branch em Configurações (engrenagem) > Repositório Git.", "Publicar", "OK", "Error") | Out-Null
@@ -858,8 +930,8 @@ function Show-AZAdmin {
         $u.List.EndUpdate()
         $u.Admins.Items.Clear(); foreach ($a in @($d.Admins)) { [void]$u.Admins.Items.Add("$($a.User)") }
         $u.Allow.Checked = [bool]$d.Policy.AllowUserCustomApps
-        $pend = if (Test-Path -LiteralPath $script:sharedDraftFile) { "HÁ ALTERAÇÕES NÃO PUBLICADAS (salvas neste PC). " } else { "" }
-        $u.Info.Text = "$($pend)Publicar faz pull + commit + push de shared-config.json no repositório: $(if ($script:settings.GitRemoteUrl) { $script:settings.GitRemoteUrl } else { '(defina em Configuracoes)' }), branch $(if ($script:settings.GitBranch) { $script:settings.GitBranch } else { 'main' }). Endereço, chave SSH e pasta local: Configurações > Repositório Git."
+        $pend = if (Test-Path -LiteralPath $script:sharedDraftFile) { "HÁ ALTERAÇÕES NÃO PUBLICADAS (salvas neste PC): clique em Publicar. " } else { "Tudo publicado$(if ($script:sharedConfig.UpdatedAt) { " (última atualização: $($script:sharedConfig.UpdatedAt) por $($script:sharedConfig.UpdatedBy))" }). " }
+        $u.Info.Text = "$($pend)Alterações de administradores são publicadas automaticamente. Publicar faz pull + commit + push de shared-config.json no repositório: $(if ($script:settings.GitRemoteUrl) { $script:settings.GitRemoteUrl } else { '(defina em Configuracoes)' }), branch $(if ($script:settings.GitBranch) { $script:settings.GitBranch } else { 'main' }). Endereço, chave SSH e pasta local: Configurações > Repositório Git."
     }
     $ui.Allow.Add_CheckedChanged({ (Get-AZDraft).Policy.AllowUserCustomApps = $script:admUi.Allow.Checked; Save-AZDraft; Update-AZAccessUi })
     $bAdd.Add_Click({ Show-AZAddSoftware -ForceShared; & $script:admRefresh })
@@ -877,12 +949,14 @@ function Show-AZAdmin {
         $d = Get-AZDraft
         if (@($d.Admins | Where-Object { $_.User -ieq $r.User }).Count -gt 0) { [System.Windows.Forms.MessageBox]::Show($script:admUi.Dialog, "Esse usuário já existe.", "Admin", "OK", "Warning") | Out-Null; return }
         $d.Admins = @(@($d.Admins) + (New-AZPasswordRecord $r.User $r.Password)); & $script:admRefresh
+        Publish-AZAdminChange "administrador '$($r.User)' criado"; & $script:admRefresh
     })
     $bPwd.Add_Click({
         $r = Show-AZCredentialDialog -Title "Trocar minha senha" -Mode Password
         if (-not $r) { return }
         $d = Get-AZDraft; $me = $script:session.User
         $d.Admins = @(@($d.Admins | ForEach-Object { if ($_.User -ieq $me) { New-AZPasswordRecord $_.User $r.Password } else { $_ } })); & $script:admRefresh
+        Publish-AZAdminChange "senha de '$me' alterada"; & $script:admRefresh
     })
     $bDelAdm.Add_Click({
         $u = $script:admUi; $sel = "$($u.Admins.SelectedItem)"
@@ -892,6 +966,7 @@ function Show-AZAdmin {
         if ($sel -ieq $script:session.User) { [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Você não pode remover o próprio usuário logado.", "Admin", "OK", "Warning") | Out-Null; return }
         if (-not (Confirm-Action "Remover o administrador '$sel'?")) { return }
         $d.Admins = @(@($d.Admins) | Where-Object { $_.User -ine $sel }); & $script:admRefresh
+        Publish-AZAdminChange "administrador '$sel' removido"; & $script:admRefresh
     })
     $bPub.Add_Click({ Publish-AZSharedConfig; & $script:admRefresh })
     $bClose.Add_Click({ $script:admUi.Dialog.Close() })

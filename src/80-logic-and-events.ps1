@@ -835,7 +835,7 @@ function Show-AZConfigurator {
 
     # ---------------- Grupo: Repositorio Git (configuracao compartilhada) ----------------
     function New-CfgText($x, $y, $w) { $t = New-Object System.Windows.Forms.TextBox; $t.Location = New-Object System.Drawing.Point($x, $y); $t.Width = $w; return $t }
-    $gGit = New-Object System.Windows.Forms.GroupBox; $gGit.Text = "Repositório Git (configuração compartilhada)"; $gGit.Location = New-Object System.Drawing.Point(10, 762); $gGit.Size = New-Object System.Drawing.Size(590, 290)
+    $gGit = New-Object System.Windows.Forms.GroupBox; $gGit.Text = "Repositório Git (configuração compartilhada)"; $gGit.Location = New-Object System.Drawing.Point(10, 762); $gGit.Size = New-Object System.Drawing.Size(590, 345)
     $gGit.Controls.Add((New-CfgLabel "Leitura (https):" 15 25 130));          $ui.GitRead   = New-CfgText 150 25 420
     $gGit.Controls.Add((New-CfgLabel "Repositório remoto:" 15 55 130));       $ui.GitRemote = New-CfgText 150 55 420
     $gGit.Controls.Add((New-CfgLabel "Branch:" 15 85 130));                   $ui.GitBranch = New-CfgText 150 85 120
@@ -843,10 +843,11 @@ function Show-AZConfigurator {
     $gGit.Controls.Add((New-CfgLabel "Chave SSH (arquivo):" 15 145 130));     $ui.GitKey    = New-CfgText 150 145 330
     $gGit.Controls.Add((New-CfgLabel "Autor (nome / e-mail):" 15 175 130));   $ui.GitName   = New-CfgText 150 175 200; $ui.GitMail = New-CfgText 360 175 210
     $btnRepoBrowse = New-CfgButton "Procurar..." 490 113 80; $btnKeyBrowse = New-CfgButton "Procurar..." 490 143 80
-    $btnGitTest = New-CfgButton "Testar conexão com o git" 15 210 190
-    $ui.GitResult = New-CfgLabel "" 215 210 360
-    $ui.GitInfo = New-CfgLabel "Leitura: de onde todos baixam a configuração (vazio = padrão). Remoto/chave/branch/autor: usados ao PUBLICAR (admin). Salva-se apenas o CAMINHO da chave, nunca o conteúdo; chave com senha exige agente SSH. Senhas e tokens não são guardados." 15 240 560
-    $ui.GitInfo.Height = 44; $ui.GitInfo.TextAlign = "TopLeft"
+    $btnKeyImport = New-CfgButton "Importar chave..." 15 205 160; $btnKeyGen = New-CfgButton "Gerar nova chave" 183 205 160; $btnKeyPub = New-CfgButton "Copiar chave pública" 351 205 160
+    $btnGitTest = New-CfgButton "Testar conexão com o git" 15 245 190
+    $ui.GitResult = New-CfgLabel "" 215 245 360
+    $ui.GitInfo = New-CfgLabel "Leitura: de onde todos baixam a configuração (vazio = padrão). Remoto/chave/branch/autor: usados ao PUBLICAR (admin). 'Importar' copia a sua chave privada para uma pasta protegida do AZTools (só o seu usuário lê); 'Gerar' cria uma chave nova (sem senha) e 'Copiar chave pública' leva a parte pública para você cadastrar no GitHub (Deploy keys, com permissão de escrita). A chave fica fora do código e nunca é enviada ao repositório." 15 280 560
+    $ui.GitInfo.Height = 60; $ui.GitInfo.TextAlign = "TopLeft"
     $btnRepoBrowse.Add_Click({
         $fb = New-Object System.Windows.Forms.FolderBrowserDialog; $fb.Description = "Pasta local do repositório (a que contem .git)"
         if ($fb.ShowDialog($script:cfgUi.Dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $script:cfgUi.RepoPath.Text = $fb.SelectedPath }
@@ -854,6 +855,37 @@ function Show-AZConfigurator {
     $btnKeyBrowse.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog; $ofd.Title = "Arquivo da chave SSH privada"; $ofd.InitialDirectory = Join-Path $env:USERPROFILE ".ssh"; $ofd.Filter = "Todos os arquivos (*.*)|*.*"
         if ($ofd.ShowDialog($script:cfgUi.Dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $script:cfgUi.GitKey.Text = $ofd.FileName }
+    })
+    $btnKeyImport.Add_Click({
+        $u = $script:cfgUi
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog; $ofd.Title = "Escolha a chave SSH PRIVADA para importar (não o .pub)"; $ofd.InitialDirectory = Join-Path $env:USERPROFILE ".ssh"; $ofd.Filter = "Todos os arquivos (*.*)|*.*"
+        if ($ofd.ShowDialog($u.Dialog) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        try {
+            $dest = Import-AZSshKey $ofd.FileName
+            $u.GitKey.Text = $dest
+            $u.GitResult.ForeColor = Get-AZSemanticColor 'Ok'; $u.GitResult.Text = "Chave importada para a pasta protegida do AZTools. Clique em 'Salvar e Aplicar' e depois em 'Testar conexão'."
+            Update-Status "Chave SSH importada para $dest."
+        } catch { $u.GitResult.ForeColor = Get-AZSemanticColor 'Bad'; $u.GitResult.Text = "$($_.Exception.Message)" }
+    })
+    $btnKeyGen.Add_Click({
+        $u = $script:cfgUi
+        if (-not (Confirm-Action "Gerar uma NOVA chave SSH (ed25519, sem senha) para o AZTools?`n`nIsso substitui a chave anterior guardada pelo AZTools. Depois cadastre a chave pública no GitHub (botão 'Copiar chave pública')." "Gerar chave")) { return }
+        try {
+            $dest = New-AZSshKey
+            $u.GitKey.Text = $dest
+            $pub = Get-AZSshPublicKey $dest
+            try { [System.Windows.Forms.Clipboard]::SetText($pub) } catch { }
+            $u.GitResult.ForeColor = Get-AZSemanticColor 'Ok'; $u.GitResult.Text = "Chave gerada e a chave pública foi copiada. Cadastre-a no GitHub e clique em 'Salvar e Aplicar'."
+            [System.Windows.Forms.MessageBox]::Show($u.Dialog, "Chave gerada.`n`nA chave PÚBLICA foi copiada para a área de transferência. No GitHub:`n  Repositório > Settings > Deploy keys > Add deploy key`n  Cole a chave e marque 'Allow write access'.`n`nDepois clique em 'Salvar e Aplicar' e em 'Testar conexão com o git'.`n`n$pub", "Chave SSH", "OK", "Information") | Out-Null
+        } catch { $u.GitResult.ForeColor = Get-AZSemanticColor 'Bad'; $u.GitResult.Text = "$($_.Exception.Message)" }
+    })
+    $btnKeyPub.Add_Click({
+        $u = $script:cfgUi
+        try {
+            $pub = Get-AZSshPublicKey $u.GitKey.Text.Trim()
+            [System.Windows.Forms.Clipboard]::SetText($pub)
+            $u.GitResult.ForeColor = Get-AZSemanticColor 'Ok'; $u.GitResult.Text = "Chave pública copiada. Cole em GitHub > Settings > Deploy keys (com escrita)."
+        } catch { $u.GitResult.ForeColor = Get-AZSemanticColor 'Bad'; $u.GitResult.Text = "$($_.Exception.Message)" }
     })
     $btnGitTest.Add_Click({
         $u = $script:cfgUi
@@ -864,7 +896,7 @@ function Show-AZConfigurator {
         $u.GitResult.Text = $r.Message
         $u.GitResult.ForeColor = if ($r.Ok) { Get-AZSemanticColor 'Ok' } else { Get-AZSemanticColor 'Bad' }
     })
-    $gGit.Controls.AddRange(@($ui.GitRead, $ui.GitRemote, $ui.GitBranch, $ui.RepoPath, $ui.GitKey, $ui.GitName, $ui.GitMail, $btnRepoBrowse, $btnKeyBrowse, $btnGitTest, $ui.GitResult, $ui.GitInfo))
+    $gGit.Controls.AddRange(@($ui.GitRead, $ui.GitRemote, $ui.GitBranch, $ui.RepoPath, $ui.GitKey, $ui.GitName, $ui.GitMail, $btnRepoBrowse, $btnKeyBrowse, $btnKeyImport, $btnKeyGen, $btnKeyPub, $btnGitTest, $ui.GitResult, $ui.GitInfo))
     $scroll.Controls.Add($gGit)
     # ---------------- Botoes inferiores ----------------
     $btnSave = New-CfgButton "Salvar e Aplicar" 10 8 150

@@ -6,8 +6,17 @@
 # --- BLOCO DE CONFIGURACAO CENTRAL ---
 $script:config = @{
 	LogoUrl               = "https://i.postimg.cc/mgwTK81L/favicon-48x48.png"
-	WallpapersUrl         = "https://azcorp.tech/img-public/wallpapers/"
-    TeamsBackgroundsUrl   = "https://azcorp.tech/img-public/teams/"
+	WallpapersUrl         = "https://azcorp.tech/Imagens/Wallpaper-pc/"
+    WallpapersFallback    = @(
+        '01_AZCorp_BG-Wallpaper.png', '01_AZCorp_Wallpaper.png', '02_AZCorp_BG-Wallpaper.png', '02_AZCorp_Wallpaper.png',
+        '03_AZCorp_BG-Wallpaper.png', '03_AZCorp_Wallpaper.png', '04_AZCorp_BG-Wallpaper.png', '04_AZCorp_Wallpaper.png')   # plano B se a pasta nao permitir listar (403)
+    TeamsBackgroundsFallback = @(
+        'Roxo Claro  - Conectando ideias.png', 'Ano novo - conectando.png', 'Ano novo - futuro.png', 'Clean (2).png', 'Clean (3).png', 'Clean.png',
+        'natal verde - conectando.png', 'natal verde - futuro.png', 'natal vermelho - conectando.png', 'natal vermelho - futuro.png',
+        'Preto - Conectando ideias.png', 'Preto - Inovação.png', 'Preto - Não vendemos tecnologia.png', 'Preto - O futuro começa agora.png',
+        'Roxo - Conectando ideias.png', 'Roxo - Inovação.png', 'Roxo - Não vendemos tecnologia.png', 'Roxo - O futuro começa agora.png',
+        'Roxo Claro - Inovação.png', 'Roxo Claro - Não vendemos tecnologia.png', 'Roxo Claro - O futuro começa agora.png')
+    TeamsBackgroundsUrl   = "https://azcorp.tech/Imagens/Wallpaper-teams/"
     OneDriveUrl           = "https://go.microsoft.com/fwlink/p/?linkid=844652"
     TargetReleaseVersion  = "25H2"
     UpdateBaseUrl         = "https://raw.githubusercontent.com/aalves90/aztools/main"
@@ -2253,7 +2262,7 @@ function Download-File-Robust {
 }
 
 function Get-Image-List-From-Url {
-    param([string]$Url)
+    param([string]$Url, [string[]]$Fallback = @())
     Update-Status "... Lendo o conteúdo HTML de '$Url' (usando WebClient)..."
 
     $webClient = $null
@@ -2278,6 +2287,10 @@ function Get-Image-List-From-Url {
         Update-Status "... Encontradas $($fileList.Count) imagens via análise de HTML."
         return $fileList
     } catch {
+         if (@($Fallback).Count -gt 0) {
+             Update-Status "AVISO: a pasta não permite listar os arquivos ($($_.Exception.Message)). Usando a lista embutida ($(@($Fallback).Count) imagens)."
+             return @($Fallback)
+         }
          throw "Não foi possível analisar a página '$Url'. Erro: $($_.Exception.Message)"
     } finally {
         if ($webClient -ne $null) {
@@ -2600,7 +2613,7 @@ function Configure-System-Wallpaper {
     New-Item -Path $tempThumbDir -ItemType Directory -Force | Out-Null
     
     try {
-        $imageLinks = Get-Image-List-From-Url -Url $script:config.WallpapersUrl
+        $imageLinks = Get-Image-List-From-Url -Url $script:config.WallpapersUrl -Fallback @($script:config.WallpapersFallback)
         if ($imageLinks.Count -eq 0) { throw "Nenhum wallpaper foi encontrado." }
         
         $selectionForm = New-Object System.Windows.Forms.Form; $selectionForm.Text = "Selecione o Wallpaper (Clique na Imagem)"; $selectionForm.Size = New-Object System.Drawing.Size(640, 520); $selectionForm.StartPosition = "CenterParent"
@@ -2812,7 +2825,7 @@ function Configure-Teams-Backgrounds {
     $tempDir = Join-Path $env:TEMP "TeamsThumbs_$(Get-Random)"; New-Item -Path $tempDir -ItemType Directory -Force | Out-Null
     try {
         try {
-            $imageLinks = @(Get-Image-List-From-Url -Url $script:config.TeamsBackgroundsUrl)
+            $imageLinks = @(Get-Image-List-From-Url -Url $script:config.TeamsBackgroundsUrl -Fallback @($script:config.TeamsBackgroundsFallback))
             $n = 0
             foreach ($imageFile in $imageLinks) {
                 if ([string]::IsNullOrWhiteSpace($imageFile)) { continue }

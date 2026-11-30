@@ -144,7 +144,7 @@ function Download-File-Robust {
 }
 
 function Get-Image-List-From-Url {
-    param([string]$Url)
+    param([string]$Url, [string[]]$Fallback = @())
     Update-Status "... Lendo o conteúdo HTML de '$Url' (usando WebClient)..."
 
     $webClient = $null
@@ -169,6 +169,10 @@ function Get-Image-List-From-Url {
         Update-Status "... Encontradas $($fileList.Count) imagens via análise de HTML."
         return $fileList
     } catch {
+         if (@($Fallback).Count -gt 0) {
+             Update-Status "AVISO: a pasta não permite listar os arquivos ($($_.Exception.Message)). Usando a lista embutida ($(@($Fallback).Count) imagens)."
+             return @($Fallback)
+         }
          throw "Não foi possível analisar a página '$Url'. Erro: $($_.Exception.Message)"
     } finally {
         if ($webClient -ne $null) {
@@ -491,7 +495,7 @@ function Configure-System-Wallpaper {
     New-Item -Path $tempThumbDir -ItemType Directory -Force | Out-Null
     
     try {
-        $imageLinks = Get-Image-List-From-Url -Url $script:config.WallpapersUrl
+        $imageLinks = Get-Image-List-From-Url -Url $script:config.WallpapersUrl -Fallback @($script:config.WallpapersFallback)
         if ($imageLinks.Count -eq 0) { throw "Nenhum wallpaper foi encontrado." }
         
         $selectionForm = New-Object System.Windows.Forms.Form; $selectionForm.Text = "Selecione o Wallpaper (Clique na Imagem)"; $selectionForm.Size = New-Object System.Drawing.Size(640, 520); $selectionForm.StartPosition = "CenterParent"
@@ -703,7 +707,7 @@ function Configure-Teams-Backgrounds {
     $tempDir = Join-Path $env:TEMP "TeamsThumbs_$(Get-Random)"; New-Item -Path $tempDir -ItemType Directory -Force | Out-Null
     try {
         try {
-            $imageLinks = @(Get-Image-List-From-Url -Url $script:config.TeamsBackgroundsUrl)
+            $imageLinks = @(Get-Image-List-From-Url -Url $script:config.TeamsBackgroundsUrl -Fallback @($script:config.TeamsBackgroundsFallback))
             $n = 0
             foreach ($imageFile in $imageLinks) {
                 if ([string]::IsNullOrWhiteSpace($imageFile)) { continue }

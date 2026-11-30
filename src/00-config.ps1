@@ -6,8 +6,17 @@
 # --- BLOCO DE CONFIGURACAO CENTRAL ---
 $script:config = @{
 	LogoUrl               = "https://i.postimg.cc/mgwTK81L/favicon-48x48.png"
-	WallpapersUrl         = "https://azcorp.tech/img-public/wallpapers/"
-    TeamsBackgroundsUrl   = "https://azcorp.tech/img-public/teams/"
+	WallpapersUrl         = "https://azcorp.tech/Imagens/Wallpaper-pc/"
+    WallpapersFallback    = @(
+        '01_AZCorp_BG-Wallpaper.png', '01_AZCorp_Wallpaper.png', '02_AZCorp_BG-Wallpaper.png', '02_AZCorp_Wallpaper.png',
+        '03_AZCorp_BG-Wallpaper.png', '03_AZCorp_Wallpaper.png', '04_AZCorp_BG-Wallpaper.png', '04_AZCorp_Wallpaper.png')   # plano B se a pasta nao permitir listar (403)
+    TeamsBackgroundsFallback = @(
+        'Roxo Claro  - Conectando ideias.png', 'Ano novo - conectando.png', 'Ano novo - futuro.png', 'Clean (2).png', 'Clean (3).png', 'Clean.png',
+        'natal verde - conectando.png', 'natal verde - futuro.png', 'natal vermelho - conectando.png', 'natal vermelho - futuro.png',
+        'Preto - Conectando ideias.png', 'Preto - Inovação.png', 'Preto - Não vendemos tecnologia.png', 'Preto - O futuro começa agora.png',
+        'Roxo - Conectando ideias.png', 'Roxo - Inovação.png', 'Roxo - Não vendemos tecnologia.png', 'Roxo - O futuro começa agora.png',
+        'Roxo Claro - Inovação.png', 'Roxo Claro - Não vendemos tecnologia.png', 'Roxo Claro - O futuro começa agora.png')
+    TeamsBackgroundsUrl   = "https://azcorp.tech/Imagens/Wallpaper-teams/"
     OneDriveUrl           = "https://go.microsoft.com/fwlink/p/?linkid=844652"
     TargetReleaseVersion  = "25H2"
     UpdateBaseUrl         = "https://raw.githubusercontent.com/aalves90/aztools/main"

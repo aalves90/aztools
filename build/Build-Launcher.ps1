@@ -80,3 +80,10 @@ if ($TestBuild) { $cscArgs += '/define:TEST_BUILD' }
 if ($LASTEXITCODE -ne 0) { throw "Falha na compilacao (csc codigo $LASTEXITCODE)." }
 $size = [math]::Round((Get-Item $exe).Length / 1KB, 1)
 Write-Host "Gerado: $exe ($size KB) | versao $asmVer | elevacao: $level" -ForegroundColor Green
+# Copia publicada no GitHub (launcher\AZTools.exe + .sha256): instalacoes antigas se atualizam a partir dela (ver Start-AZLauncherRefresh).
+# Faça commit dos dois arquivos quando o launcher/icone mudar.
+if (-not $TestBuild -and $Out -eq (Join-Path $root 'dist')) {
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'launcher\AZTools.exe') -Force
+    $h = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
+    [System.IO.File]::WriteAllText((Join-Path $root 'launcher\AZTools.exe.sha256'), "$h  AZTools.exe`n", (New-Object System.Text.UTF8Encoding($false)))
+}

@@ -18,6 +18,7 @@ $form.Add_Shown({
     try { $toolTipAccess.SetToolTip($titleLabel, $script:appVersionInfo) } catch { }
     try { Start-AZComplianceCheck -Silent } catch { Update-Status "AVISO: conformidade automática não iniciou: $($_.Exception.Message)" }   # score da Home: roda em paralelo ao abrir
     Start-AZSharedSync   # baixa a configuracao compartilhada (softwares/links/regras) em segundo plano
+    try { Start-AZLauncherRefresh } catch { }   # troca o AZTools.exe antigo pelo publicado no GitHub (icone novo)
     Start-AZUpdateCheck  # confere se ha versao nova do proprio AZTools
     Start-AZUiWatchdog   # registra travamentos da janela em Logs\ui-stalls.log
     

@@ -728,6 +728,51 @@ function Start-AZUpdateCheck {
     } -OnError { param($m) Update-Status "AVISO: não foi possível verificar se há versão nova ($m)." }
 }
 
+# --- Atualiza o proprio AZTools.exe (ex.: icone novo) em instalacoes antigas, a partir do GitHub ---
+# O launcher antigo so atualiza o script; por isso o script (que ele executa) troca o .exe: baixa launcher/AZTools.exe,
+# confere o SHA256 publicado (fail closed) e troca o arquivo (o .exe em uso pode ser renomeado; vale na proxima abertura).
+function Start-AZLauncherRefresh {
+    if ("$env:AZTOOLS_LAUNCHER" -ne 'exe') { return }
+    $exe = "$env:AZTOOLS_EXE"
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return }
+    Start-AZAsync -ArgumentList @($script:config.UpdateBaseUrl, $exe) -Work {
+        param($base, $exe)
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+        try { if (Test-Path -LiteralPath "$exe.old") { Remove-Item -LiteralPath "$exe.old" -Force -ErrorAction Stop } } catch { }
+        $get = {
+            param($url, $max)
+            $r = [System.Net.HttpWebRequest]::Create("${url}?v=$(Get-Random)"); $r.Timeout = 15000; $r.ReadWriteTimeout = 30000; $r.UserAgent = "AZTools-LauncherRefresh"
+            $resp = $r.GetResponse()
+            try { $ms = New-Object System.IO.MemoryStream; $resp.GetResponseStream().CopyTo($ms) } finally { $resp.Close() }
+            if ($ms.Length -le 0 -or $ms.Length -gt $max) { throw "tamanho inesperado ($($ms.Length) bytes)" }
+            return , $ms.ToArray()
+        }
+        $txt = [System.Text.Encoding]::UTF8.GetString((& $get "$base/launcher/AZTools.exe.sha256" 4096))
+        $want = ($txt.TrimStart([char]0xFEFF) -split '\s+')[0].Trim().ToLower()
+        if ($want -notmatch '^[0-9a-f]{64}$') { throw "hash do launcher publicado inválido" }
+        $have = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
+        if ($have -eq $want) { return 'igual' }
+        $bytes = & $get "$base/launcher/AZTools.exe" 3MB
+        $got = ([BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLower()
+        if ($got -ne $want) { throw "o launcher baixado não confere com o hash publicado" }
+        if ($bytes.Length -lt 1024 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "o arquivo baixado não é um executável" }
+        $new = "$exe.new"; $old = "$exe.old"
+        [System.IO.File]::WriteAllBytes($new, $bytes)
+        try {
+            Move-Item -LiteralPath $exe -Destination $old -Force -ErrorAction Stop
+            try { Move-Item -LiteralPath $new -Destination $exe -Force -ErrorAction Stop }
+            catch { Move-Item -LiteralPath $old -Destination $exe -Force -ErrorAction SilentlyContinue; throw }
+        } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } }
+        return 'atualizado'
+    } -OnDone {
+        param($r)
+        if (@($r) -contains 'atualizado') {
+            Update-Status "AZTools.exe (atualizador/ícone) atualizado a partir do GitHub; vale na próxima abertura."
+            try { Start-Process -FilePath "$env:SystemRoot\System32\ie4uinit.exe" -ArgumentList '-show' -WindowStyle Hidden } catch { }
+        }
+    } -OnError { param($m) Update-Status "AVISO: não foi possível conferir o AZTools.exe ($m)." }
+}
+
 function Invoke-AZSelfUpdate {
     $mode = "$env:AZTOOLS_LAUNCHER"
     if ($mode -eq 'exe' -or $mode -eq 'ps1') {

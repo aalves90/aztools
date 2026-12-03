@@ -110,7 +110,9 @@ $script:azCompWork = {
                 } catch { New-CompRow $it '0 pendentes' 'não verificado' '?' "Falha ao consultar o Windows Update: $($_.Exception.Message)" }
             }
             'sys:reboot' {
-                $pend = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or [bool](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations
+                # Sinais confiaveis (os mesmos de Intune/SCCM). PendingFileRenameOperations NAO conta: instaladores (Office, Edge...) deixam
+                # milhares de entradas la mesmo sem reinicio pendente, o que gerava falso positivo.
+                $pend = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending')
                 New-CompRow $it 'nenhuma' $(if ($pend) { 'reinício pendente' } else { 'nenhuma' }) $(if ($pend) { 'ATENÇÃO' } else { 'OK' }) $(if ($pend) { 'Reinicie o computador.' } else { '' })
             }
             'sys:wuservice' {
@@ -133,9 +135,20 @@ $script:azCompWork = {
             }
             'sys:defender' {
                 $mp = Get-MpComputerStatus
-                $av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct | ForEach-Object { "$($_.displayName)" })
+                # productState do Security Center: bits 12-15 = estado (1 = ligado), bits 4-7 = assinaturas (0 = em dia)
+                $avs = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct | ForEach-Object {
+                    $ps = [int64]$_.productState
+                    [pscustomobject]@{ Name = "$($_.displayName)"; On = ((($ps -shr 12) -band 0xF) -eq 1); Old = ((($ps -shr 4) -band 0xF) -ne 0); IsMs = ("$($_.displayName)" -match 'Windows Defender|Microsoft Defender') }
+                })
+                $third = @($avs | Where-Object { -not $_.IsMs -and $_.On })
                 if ($mp -and $mp.RealTimeProtectionEnabled) { New-CompRow $it 'ativo' "Defender ativo (assinaturas: $($mp.AntivirusSignatureLastUpdated.ToString('dd/MM/yyyy')))" 'OK' '' }
-                elseif ($av.Count -gt 0) { New-CompRow $it 'ativo' ($av -join ', ') 'ATENÇÃO' 'Defender inativo; antivírus de terceiros registrado.' }
+                elseif ($third.Count -gt 0) {
+                    # Outro antivirus ativo: o Defender se desliga sozinho (esperado), nao e falha
+                    $old = @($third | Where-Object { $_.Old })
+                    if ($old.Count -gt 0) { New-CompRow $it 'ativo' (($third | ForEach-Object { $_.Name }) -join ', ') 'ATENÇÃO' "Antivírus ativo, mas com assinaturas desatualizadas: $(($old | ForEach-Object { $_.Name }) -join ', ')." }
+                    else { New-CompRow $it 'ativo' "$(($third | ForEach-Object { $_.Name }) -join ', ') ativo (Defender desligado por conta dele)" 'OK' '' }
+                }
+                elseif ($avs.Count -gt 0) { New-CompRow $it 'ativo' (($avs | ForEach-Object { $_.Name }) -join ', ') 'FALHA' 'Antivírus registrado, mas desligado.' }
                 else { New-CompRow $it 'ativo' 'nenhum ativo' 'FALHA' 'Sem proteção em tempo real.' }
             }
             'sys:tpm' {

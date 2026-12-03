@@ -700,29 +700,65 @@ function Start-AZUpdateCheck {
         $p = Get-AZSelfPath
         if ($p -and (Test-Path -LiteralPath $p)) { $script:selfHash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() }
     } catch { }
-    Start-AZAsync -ArgumentList @($script:config.UpdateBaseUrl) -Work {
-        param($base)
+    # versao local imediata (sem rede) na barra de titulo; o commit exato vem do GitHub logo depois
+    if ($script:selfHash) { $script:azVersionTag = "build $($script:selfHash.Substring(0, 7))"; try { Set-AZGreeting $script:userInfo $false } catch { } }
+    Start-AZAsync -ArgumentList @($script:config.UpdateBaseUrl, $script:selfHash) -Work {
+        param($base, $self)
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
-        $r = [System.Net.HttpWebRequest]::Create("$base/AZTools-main.ps1.sha256?v=$(Get-Random)")
-        $r.Timeout = 8000; $r.ReadWriteTimeout = 8000; $r.UserAgent = "AZTools-UpdateCheck"
-        $resp = $r.GetResponse()
-        try { $txt = (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd() } finally { $resp.Close() }
+        $get = {
+            param($url)
+            $r = [System.Net.HttpWebRequest]::Create($url)
+            $r.Timeout = 8000; $r.ReadWriteTimeout = 8000; $r.UserAgent = "AZTools-UpdateCheck"
+            $resp = $r.GetResponse()
+            try { return (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd() } finally { $resp.Close() }
+        }
+        $txt = & $get "$base/AZTools-main.ps1.sha256?v=$(Get-Random)"
         $h = ($txt.TrimStart([char]0xFEFF) -split '\s+')[0].Trim().ToLower()
         if ($h -notmatch '^[0-9a-f]{64}$') { throw "arquivo de hash publicado inválido" }
-        return $h
+        $info = @{ Hash = $h; Cur = $null; Newer = @(); Unknown = $false }
+        # Descobre QUAL commit e a versao em uso e quantos commits novos existem, lendo versions.txt (hash do script|commit|data|assunto, mais novo primeiro)
+        try {
+            if ($self) {
+                $vt = & $get "$base/versions.txt?v=$(Get-Random)"
+                $fmt = {
+                    param($line)
+                    $p = $line.TrimStart([char]0xFEFF).Split('|', 4)
+                    $when = ''; try { $when = ([datetimeoffset]::Parse($p[2], [Globalization.CultureInfo]::InvariantCulture)).LocalDateTime.ToString('dd/MM/yyyy HH:mm') } catch { }
+                    @{ Hash = $p[0].Trim().ToLower(); Sha = $p[1]; When = $when; Subject = $p[3] }
+                }
+                $newer = New-Object System.Collections.ArrayList
+                $found = $false
+                foreach ($line in @($vt -split "`r?`n" | Where-Object { $_ -match '^﻿?[0-9a-fA-F]{64}\|' })) {
+                    $e = & $fmt $line
+                    if ($e.Hash -eq $self) { $info.Cur = $e; $found = $true; break }
+                    [void]$newer.Add($e)
+                }
+                $info.Newer = @($newer); $info.Unknown = (-not $found)
+            }
+        } catch { }
+        return $info
     } -OnDone {
         param($r)
-        $remote = if ($r -and $r.Count -gt 0) { "$($r[0])" } else { "" }
-        if (-not $remote) { return }
+        $o = @($r | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('Hash') }) | Select-Object -First 1
+        if (-not $o) { return }
+        $remote = "$($o.Hash)"
         $script:updateRemoteHash = $remote
         $short = if ($script:selfHash) { $script:selfHash.Substring(0, 8) } else { "?" }
+        if ($o.Cur) { $script:azVersionTag = "commit $($o.Cur.Sha)"; try { Set-AZGreeting $script:userInfo $false } catch { } }
+        $curTxt = if ($o.Cur) { "commit $($o.Cur.Sha) de $($o.Cur.When) - $($o.Cur.Subject)" } else { "build $short" }
         if ($script:selfHash -and $remote -ne $script:selfHash) {
             $script:updateAvailable = $true
-            Update-Status "NOVA VERSÃO do AZTools disponível (em uso: $short, publicada: $($remote.Substring(0, 8))). Clique em 'Atualizar' na barra de título."
-            if ($updateButton) { $updateButton.Visible = $true }
+            $n = @($o.Newer).Count
+            Update-Status "NOVA VERSÃO do AZTools disponível. Em uso: $curTxt. Publicada: build $($remote.Substring(0, 8)). Clique em 'Atualizar' na barra de título."
+            foreach ($c in @($o.Newer | Select-Object -First 5)) { Update-Status "   + novo: commit $($c.Sha) ($($c.When)) - $($c.Subject)" }
+            if ($updateButton) {
+                $updateButton.Visible = $true
+                if (-not $o.Unknown -and $n -gt 0) { $updateButton.Text = "Atualizar ($n)" }
+                try { $toolTipAccess.SetToolTip($updateButton, "Há uma versão nova do AZTools.`n" + ((@($o.Newer | Select-Object -First 8) | ForEach-Object { "$($_.Sha) - $($_.Subject)" }) -join "`n")) } catch { }
+            }
         } else {
             $script:updateAvailable = $false
-            Update-Status "AZTools atualizado (versão $short)."
+            Update-Status "AZTools atualizado ($curTxt)."
             if ($updateButton) { $updateButton.Visible = $false }
         }
     } -OnError { param($m) Update-Status "AVISO: não foi possível verificar se há versão nova ($m)." }

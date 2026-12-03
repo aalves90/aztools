@@ -1128,7 +1128,7 @@ function Set-AZGreeting($info, [bool]$Log = $true) {
     if (-not $info -or -not $info.First) { return }
     $script:userInfo = $info
     $hello = "Ol$([char]0xE1), $($info.First)"
-    $titleLabel.Text = "$($form.Text)   |   $hello"
+    $titleLabel.Text = "$($form.Text)   |   $hello$(if ($script:azVersionTag) { "   |   $($script:azVersionTag)" })"
     $tipoTxt = switch ($info.Type) { 'AD' { 'conta Active Directory' } 'Entra' { 'conta Entra ID' } default { 'conta local' } }
     if ($Log) { Update-Status "$hello! ($tipoTxt$(if ($info.Upn) { ": $($info.Upn)" }))" }
 }

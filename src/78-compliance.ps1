@@ -198,9 +198,9 @@ function New-AZScoreCard {
     $card = New-Object System.Windows.Forms.Panel
     $card.Name = 'AZHomeScore'; $card.Height = 96; $card.Margin = New-Object System.Windows.Forms.Padding(6, 4, 6, 6)
     $card.BorderStyle = 'FixedSingle'
-    $num = New-Object System.Windows.Forms.Label; $num.Tag = 'AZScoreNum'; $num.AutoSize = $false; $num.Location = New-Object System.Drawing.Point(10, 6); $num.Size = New-Object System.Drawing.Size(210, 58)
+    $num = New-Object System.Windows.Forms.Label; $num.Tag = 'AZScoreNum'; $num.AutoSize = $false; $num.Location = New-Object System.Drawing.Point(10, 6); $num.Size = New-Object System.Drawing.Size(268, 58)
     $num.Font = New-Object System.Drawing.Font("Segoe UI", 30, [System.Drawing.FontStyle]::Bold); $num.TextAlign = 'MiddleLeft'; $num.Text = "--/100"
-    $txt = New-Object System.Windows.Forms.Label; $txt.Tag = 'AZScoreText'; $txt.AutoSize = $false; $txt.AutoEllipsis = $true; $txt.Location = New-Object System.Drawing.Point(230, 8)
+    $txt = New-Object System.Windows.Forms.Label; $txt.Tag = 'AZScoreText'; $txt.AutoSize = $false; $txt.AutoEllipsis = $true; $txt.Location = New-Object System.Drawing.Point(288, 8)
     $txt.Font = New-Object System.Drawing.Font("Segoe UI", 9.5); $txt.Height = 54; $txt.Text = "Avaliando..."
     $bar = New-Object System.Windows.Forms.Panel; $bar.Tag = 'AZScoreBar'; $bar.Height = 12; $bar.Left = 10; $bar.Top = 72
     $bar.Add_Paint({
@@ -227,7 +227,7 @@ function Update-AZScoreCardLayout($card, [int]$avail) {
     $cw = $card.ClientSize.Width
     foreach ($c in $card.Controls) {
         switch ("$($c.Tag)") {
-            'AZScoreText' { $c.Width = [math]::Max(80, $cw - 230 - 100) }
+            'AZScoreText' { $c.Width = [math]::Max(80, $cw - 288 - 100) }
             'AZScoreBar'  { $c.Width = [math]::Max(80, $cw - 20 - 94) }
             'AZScoreBtn'  { $c.Left = $cw - 92 }
         }

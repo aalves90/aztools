@@ -1079,7 +1079,7 @@ function Start-Execution {
         [string]$Title = ""
     )
     
-    $script:shutdownTimer.Stop()
+    $script:shutdownTargetTime = (Get-Date).AddMinutes(15)   # idem: nao para o timer de inatividade (nunca era religado)
 
     # Listas para organizar o que fazer
     $tasksToProcess = [System.Collections.ArrayList]::new()

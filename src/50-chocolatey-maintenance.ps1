@@ -382,7 +382,7 @@ function Uninstall-SelectedApps {
     if (-not (Confirm-Action "Desinstalar $($toUninstall.Count) app(s)?")) { $uninstallRegButton.Enabled = $true; return }
 
     # Pausa o timer (Correto)
-    $script:shutdownTimer.Stop()
+    $script:shutdownTargetTime = (Get-Date).AddMinutes(15)   # o tick ja zera o relogio enquanto ha execucao ativa; parar o timer aqui o deixava morto para sempre
 
     # --- INICIO DA CORRECAO ---
     
@@ -1090,7 +1090,7 @@ function Analyze-RegistryIssues {
     $regCleanerListView.Items.Clear()
     $regCleanerSummaryLabel.Text = "Analisando o registro em segundo plano..."
     Update-Status "Registro: análise iniciada em segundo plano (varre milhares de chaves; você pode continuar usando o programa)."
-    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $script:regSw = [Diagnostics.Stopwatch]::StartNew()
     Start-AZAsync -Work $script:regAnalyzeWork -OnDone {
         param($r)
         try {
@@ -1110,7 +1110,7 @@ function Analyze-RegistryIssues {
                 }
             } finally { $regCleanerListView.EndUpdate(); $regCleanerListView.AutoResizeColumns(1) }
             if ($out.Protected -gt 0) { Update-Status " ... Info: $($out.Protected) chaves de sistema protegidas foram ignoradas por segurança." }
-            Update-Status "Registro: análise concluída em $([int]$sw.Elapsed.TotalSeconds) s — $($regCleanerListView.Items.Count) item(ns) encontrado(s)."
+            Update-Status "Registro: análise concluída em $([int]$script:regSw.Elapsed.TotalSeconds) s — $($regCleanerListView.Items.Count) item(ns) encontrado(s)."
         } catch { Update-Status "ERRO ao mostrar o resultado da análise do registro: $($_.Exception.Message)" }
         Set-AZRegBusy $false
         $has = ($regCleanerListView.Items.Count -gt 0)

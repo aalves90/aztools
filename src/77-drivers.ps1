@@ -528,7 +528,7 @@ function Start-AZVendorDriverUpdate {
         [System.Windows.Forms.MessageBox]::Show($form, "Não há ferramenta automática de fabricante para '$mf'.`n`nUse 'Escanear e verificar' + 'Instalar selecionados' (Windows Update e Catálogo da Microsoft) ou 'Site do fabricante'.", "Drivers", "OK", "Information") | Out-Null; return
     }
     $tool = if ($maker -eq 'HP') { 'HP Image Assistant' } else { 'Dell Command | Update' }
-    if (-not (Confirm-Action "Atualizar os drivers pelo fabricante usando o $tool?`n`nO AZTools instala a ferramenta oficial pelo Chocolatey (se faltar), analisa este computador e instala os drivers recomendados em modo silencioso. Pode levar vários minutos e pedir reinício.`n`nAcompanhe e cancele no painel de execuções." "Drivers pelo fabricante")) { return }
+    if (-not (Confirm-Action "Atualizar os drivers pelo fabricante usando o ${tool}?`n`nO AZTools instala a ferramenta oficial pelo Chocolatey (se faltar), analisa este computador e instala os drivers recomendados em modo silencioso. Pode levar vários minutos e pedir reinício.`n`nAcompanhe e cancele no painel de execuções." "Drivers pelo fabricante")) { return }
     $tasks = [System.Collections.ArrayList]::new()
     [void]$tasks.Add(@{ Name = "Drivers pelo fabricante ($tool)"; Definition = [scriptblock]::Create("Update-AZVendorDrivers -Maker '$maker'") })
     Start-Execution -CustomTasks $tasks -Title "Drivers: $tool"

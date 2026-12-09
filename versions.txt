@@ -1,3 +1,4 @@
+adfde2489be2ea4b3f42d2f4d24e033d920368ae0080d691367d566cb562bbed|c90dc39|2026-12-09T07:52:45-03:00|Home: score mostra 100/100 inteiro (caixa do numero estava cortando o ultimo digito)
 ad7b48082dd9fe51058b08f7427853bd271b4b3a1e54933c139263c6f6812c0f|5fe7871|2026-12-03T17:10:45-03:00|Versao no programa: mostra o commit na barra de titulo e avisa na abertura quando ha commits novos (versions.txt)
 d20fa562d2da7bf37c4bbba5960d4b5b9a4991ac2399bc10658af39a82a064b8|fc6875d|2026-12-03T16:26:51-03:00|Launcher: instalacoes antigas se atualizam sozinhas a partir do GitHub (AZTools.exe com icone novo, hash SHA256 conferido)
 cafa732d3ab8d3dbb68da8aba223b3999e01cb7cf19f03f4864e4d9bae438cf5|1c0118c|2026-12-03T16:19:24-03:00|Conformidade: sem falso positivo de reinicio pendente e de antivirus (Trend ativo); icone do instalavel = logo/favicon do app

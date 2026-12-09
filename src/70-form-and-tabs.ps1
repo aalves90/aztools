@@ -150,7 +150,7 @@ $complianceTabPage = New-Object System.Windows.Forms.TabPage; $complianceTabPage
 $script:complianceTabPage = $complianceTabPage
 $systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutenção"
 $filesTabPage = New-Object System.Windows.Forms.TabPage; $filesTabPage.Text = "Limpeza de Arquivos e Registros"
-$personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "Personalização (Beta)"
+$personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "Personalização"
 $softwaresTabPage = New-Object System.Windows.Forms.TabPage; $softwaresTabPage.Text = "Softwares"
 $debloatTabPage = New-Object System.Windows.Forms.TabPage; $debloatTabPage.Text = "Otimização e Bloatware"
 $endpointSecurityTabPage = New-Object System.Windows.Forms.TabPage; $endpointSecurityTabPage.Text = "Endpoint Security"
@@ -159,7 +159,7 @@ $windowsFeaturesTabPage = New-Object System.Windows.Forms.TabPage; $windowsFeatu
 
 # Abas estaveis primeiro; as Beta ficam juntas no fim, depois de um separador (que nao pode ser selecionado)
 $sepTabPage = New-Object System.Windows.Forms.TabPage; $sepTabPage.Text = "- BETA -"; $sepTabPage.Tag = "AZSep"
-$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $softwaresTabPage, $driversTabPage, $complianceTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $sepTabPage, $personalizationTabPage, $windowsFeaturesTabPage))
+$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $softwaresTabPage, $driversTabPage, $complianceTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $personalizationTabPage, $sepTabPage, $windowsFeaturesTabPage))
 $tabControl.Add_Selecting({ param($s, $e) if ($e.TabPage -and $e.TabPage.Tag -eq "AZSep") { $e.Cancel = $true } })
 Set-AZTabIcons
 
@@ -196,6 +196,7 @@ $windowsFeaturesListView.Name = "featuresListView"
 $windowsFeaturesListView.Add_ColumnClick({ Sort-ListView @args }) 
 $windowsFeaturesListView.Columns.Add("Nome Técnico", 350) | Out-Null
 $windowsFeaturesListView.Columns.Add("Status", 100) | Out-Null
+$windowsFeaturesListView.Columns.Add("O que faz", 560) | Out-Null
 $featuresMainPanelGroup = (Create-TitledControlPanel $featuresContainerPanel "Recursos Opcionais do Windows" $windowsFeaturesListView -ExtraButtonText "Analisar Recursos" -ExtraButtonAction { Check-WindowsFeaturesStatus }).Parent
 
 $featuresContainerPanel.Controls.Add($featuresMainPanelGroup, 0, 2)
@@ -423,7 +424,7 @@ $godModeSearchBox = New-Object System.Windows.Forms.TextBox; $godModeSearchBox.D
 $godModeListView = New-Object System.Windows.Forms.ListView; $godModeListView.Dock = "Fill"; $godModeListView.View = "Details"; $godModeListView.FullRowSelect = $true
 $godModeListView.Name = 'godModeListView' # Atribui um nome para o estado da ordenacao
 $godModeListView.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o evento de ordenacao
-Add-ListViewColumns $godModeListView @("Nome da Configuração", "Comando")
+Add-ListViewColumns $godModeListView @("Nome da Configuração", "Comando", "O que faz")
 $godModeGroup.Controls.AddRange(@($godModeListView, $godModeSearchBox))
 $godModeTabPage.Controls.Add($godModeGroup)
 

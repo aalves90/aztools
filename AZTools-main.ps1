@@ -4633,6 +4633,128 @@ function Refresh-AppLists {
     Update-Status "Listas de aplicativos atualizadas."
 }
 
+# Descricoes (pt-BR) dos Recursos Opcionais do Windows: nome exato primeiro, depois padroes (IIS-*, WCF-*...)
+$script:azFeatureInfoExact = @{
+    'Microsoft-Windows-Subsystem-Linux' = 'WSL: roda distribuições Linux (Ubuntu, Debian...) direto no Windows, sem máquina virtual completa.'
+    'VirtualMachinePlatform' = 'Plataforma de máquina virtual: necessária para o WSL 2, o Windows Sandbox e o Android/WSA.'
+    'HypervisorPlatform' = 'Permite que programas de terceiros (VirtualBox, VMware, emulador Android) usem a virtualização do Windows.'
+    'Microsoft-Hyper-V-All' = 'Hyper-V completo: cria e executa máquinas virtuais (ferramentas de gerência + serviços).'
+    'Microsoft-Hyper-V' = 'Serviços e plataforma do Hyper-V para executar máquinas virtuais.'
+    'Microsoft-Hyper-V-Tools-All' = 'Ferramentas de gerência do Hyper-V (Gerenciador do Hyper-V e módulo PowerShell).'
+    'Microsoft-Hyper-V-Management-Clients' = 'Console Gerenciador do Hyper-V para administrar máquinas virtuais.'
+    'Microsoft-Hyper-V-Management-PowerShell' = 'Módulo PowerShell do Hyper-V (cmdlets para automatizar VMs).'
+    'Microsoft-Hyper-V-Hypervisor' = 'O hipervisor do Hyper-V (camada que isola e executa as máquinas virtuais).'
+    'Microsoft-Hyper-V-Services' = 'Serviços do Hyper-V (gerência de VMs e integração com o host).'
+    'Containers-DisposableClientVM' = 'Windows Sandbox: ambiente descartável e isolado para testar programas suspeitos sem risco ao PC.'
+    'Containers' = 'Suporte a contêineres do Windows (Docker).'
+    'NetFx3' = '.NET Framework 3.5 (inclui 2.0 e 3.0): exigido por programas antigos.'
+    'NetFx4-AdvSrvs' = '.NET Framework 4.x avançado (serviços ASP.NET e WCF).'
+    'NetFx4Extended-ASPNET45' = 'Extensões do ASP.NET 4.x para sites e serviços web.'
+    'TelnetClient' = 'Cliente Telnet (linha de comando) para testar portas e acessar equipamentos antigos. Inseguro: sem criptografia.'
+    'TFTP' = 'Cliente TFTP: transfere arquivos para roteadores/equipamentos de rede (sem autenticação).'
+    'SimpleTCP' = 'Serviços TCP/IP simples (echo, chargen, daytime); só para testes de rede. Mantenha desligado.'
+    'SMB1Protocol' = 'SMB 1.0/CIFS: protocolo antigo de compartilhamento de arquivos. INSEGURO (usado por ransomware); mantenha desligado.'
+    'SMB1Protocol-Client' = 'Cliente SMB 1.0: acessa servidores/NAS muito antigos. Inseguro; mantenha desligado.'
+    'SMB1Protocol-Server' = 'Servidor SMB 1.0: compartilha arquivos pelo protocolo antigo. Inseguro; mantenha desligado.'
+    'SMB1Protocol-Deprecation' = 'Aviso de descontinuação do SMB 1.0 (componente de apoio).'
+    'SmbDirect' = 'SMB Direct: transferência de arquivos de alto desempenho via RDMA (servidores).'
+    'MicrosoftWindowsPowerShellV2' = 'PowerShell 2.0 (legado). Sem recursos de segurança modernos; invasores o usam para fugir de proteção. Desligue se não precisar.'
+    'MicrosoftWindowsPowerShellV2Root' = 'PowerShell 2.0 (legado). Desligue se nenhum sistema antigo depender dele.'
+    'MediaPlayback' = 'Recursos de mídia: Windows Media Player e reprodução de áudio/vídeo.'
+    'WindowsMediaPlayer' = 'Windows Media Player (player clássico de áudio e vídeo).'
+    'Client-ProjFS' = 'Windows Projected File System: usado por ferramentas como o VFS for Git para projetar arquivos sob demanda.'
+    'Client-DeviceLockdown' = 'Bloqueio de dispositivo (Assigned Access / quiosque): restringe o PC a poucos apps.'
+    'Client-EmbeddedShellLauncher' = 'Shell Launcher: troca o Explorer por outro aplicativo como interface (quiosques).'
+    'Client-KeyboardFilter' = 'Filtro de teclado: bloqueia combinações como Ctrl+Alt+Del em quiosques.'
+    'Client-UnifiedWriteFilter' = 'Unified Write Filter: protege o disco contra gravações (volta ao estado original ao reiniciar).'
+    'DirectPlay' = 'DirectPlay: componente antigo de jogos multiplayer; só para jogos muito velhos.'
+    'LegacyComponents' = 'Componentes legados (ex.: DirectPlay) para programas e jogos antigos.'
+    'Printing-PrintToPDFServices-Features' = 'Microsoft Print to PDF: impressora virtual que salva documentos em PDF.'
+    'Printing-XPSServices-Features' = 'Microsoft XPS Document Writer: impressora virtual que salva em XPS.'
+    'Printing-Foundation-Features' = 'Base dos serviços de impressão (fila de impressão, impressão de rede).'
+    'Printing-Foundation-InternetPrinting-Client' = 'Impressão pela Internet (IPP): imprime em impressoras via URL/HTTP.'
+    'Printing-Foundation-LPDPrintService' = 'Serviço de impressão LPD (compartilha impressoras com sistemas Unix/Linux antigos).'
+    'Printing-Foundation-LPRPortMonitor' = 'Monitor de porta LPR: imprime em servidores de impressão Unix/Linux.'
+    'WorkFolders-Client' = 'Pastas de Trabalho: sincroniza arquivos corporativos com o servidor da empresa.'
+    'SearchEngine-Client-Package' = 'Pesquisa do Windows (indexador de arquivos e e-mails).'
+    'Internet-Explorer-Optional-amd64' = 'Internet Explorer 11 (descontinuado); só para sites internos legados.'
+    'MSRDC-Infrastructure' = 'Compressão Diferencial Remota (RDC): transfere só as partes alteradas dos arquivos.'
+    'Microsoft-RemoteDifferentialCompression' = 'Compressão Diferencial Remota (RDC) para sincronização eficiente.'
+    'Windows-Identity-Foundation' = 'Windows Identity Foundation: autenticação baseada em declarações para aplicativos .NET antigos.'
+    'DataCenterBridging' = 'Data Center Bridging: priorização de tráfego de rede em servidores/armazenamento.'
+    'HostGuardian' = 'Serviço Host Guardian Hyper-V: máquinas virtuais protegidas (Shielded VMs).'
+    'Windows-Defender-ApplicationGuard' = 'Application Guard: abre sites não confiáveis do Edge em um contêiner isolado.'
+    'Windows-Defender-Default-Definitions' = 'Definições padrão do Microsoft Defender (assinaturas iniciais de vírus).'
+    'AppServerClient' = 'Cliente do servidor de aplicativos (suporte a aplicativos .NET distribuídos).'
+    'NFS-Administration' = 'Ferramentas de administração do NFS (compartilhamento de arquivos Unix/Linux).'
+    'ServicesForNFS-ClientOnly' = 'Serviços para NFS: acessa pastas compartilhadas por servidores Unix/Linux.'
+    'ClientForNFS-Infrastructure' = 'Cliente para NFS: monta pastas de servidores Unix/Linux.'
+    'TIFFIFilter' = 'Filtro de indexação TIFF: pesquisa texto dentro de imagens TIFF (OCR).'
+    'MultiPoint-Connector' = 'Conector do Windows MultiPoint (vários usuários no mesmo PC, uso educacional).'
+    'Recall' = 'Recall: histórico de capturas de tela pesquisável por IA (Copilot+ PCs). Questões de privacidade.'
+    'IIS-WebServerRole' = 'Servidor Web (IIS): hospeda sites e aplicações ASP.NET neste computador.'
+    'IIS-WebServer' = 'Serviços principais do servidor web IIS (HTTP).'
+    'IIS-ManagementConsole' = 'Console de gerência do IIS (Gerenciador do IIS).'
+    'IIS-FTPServer' = 'Servidor FTP do IIS: recebe e envia arquivos por FTP.'
+    'IIS-FTPSvc' = 'Serviço FTP do IIS.'
+    'IIS-FTPExtensibility' = 'Extensibilidade do servidor FTP do IIS.'
+    'WAS-WindowsActivationService' = 'Serviço de Ativação do Windows (WAS): inicia aplicações sob demanda para o IIS/WCF.'
+    'WAS-ProcessModel' = 'Modelo de processo do WAS (pools de aplicativos).'
+    'WAS-NetFxEnvironment' = 'Ambiente .NET do WAS.'
+    'WAS-ConfigurationAPI' = 'API de configuração do WAS.'
+    'WCF-HTTP-Activation' = 'WCF: ativação de serviços por HTTP (.NET 3.5).'
+    'WCF-HTTP-Activation45' = 'WCF: ativação de serviços por HTTP (.NET 4.x).'
+    'WCF-TCP-Activation45' = 'WCF: ativação de serviços por TCP (.NET 4.x).'
+    'WCF-Pipe-Activation45' = 'WCF: ativação de serviços por pipes nomeados (.NET 4.x).'
+    'WCF-MSMQ-Activation45' = 'WCF: ativação de serviços por fila MSMQ (.NET 4.x).'
+    'WCF-TCP-PortSharing45' = 'WCF: compartilhamento de porta TCP entre serviços.'
+    'WCF-Services45' = 'Serviços WCF (Windows Communication Foundation) do .NET 4.x.'
+    'WCF-Services' = 'Serviços WCF (Windows Communication Foundation).'
+    'MSMQ-Container' = 'MSMQ: fila de mensagens para aplicações corporativas (pacote completo).'
+    'MSMQ-Server' = 'Servidor MSMQ: guarda e entrega mensagens entre aplicações.'
+    'MSMQ-Multicast' = 'Suporte a multicast do MSMQ.'
+    'MSMQ-HTTP' = 'Suporte a HTTP do MSMQ.'
+    'MSMQ-ADIntegration' = 'Integração do MSMQ com o Active Directory.'
+    'MSMQ-Triggers' = 'Gatilhos do MSMQ: executa ações ao chegar mensagens.'
+    'MSMQ-DCOMProxy' = 'Proxy DCOM do MSMQ.'
+    'MSMQ-RoutingServer' = 'Servidor de roteamento do MSMQ.'
+    'Microsoft-Windows-NetFx3-OC-Package' = '.NET Framework 3.5 (pacote opcional).'
+    'Microsoft-Windows-NetFx4-US-OC-Package' = '.NET Framework 4.x (pacote opcional).'
+    'Microsoft-Windows-Client-EmbeddedExp-Package' = 'Experiência embarcada do Windows (recursos para dispositivos dedicados).'
+    'Microsoft-Windows-Printing-PrintToPDFServices-Package' = 'Microsoft Print to PDF (pacote).'
+    'Microsoft-Windows-MediaFeaturePack' = 'Media Feature Pack: codecs e Media Player (edições N do Windows).'
+}
+$script:azFeatureInfoPatterns = @(
+    ,@('^IIS-.*(Security|Auth|Filter|Restrict|IPSecurity)', 'Segurança do IIS: autenticação, filtros e restrições de acesso do servidor web.')
+    ,@('^IIS-.*(Compress|Perf|Cach)', 'Desempenho do IIS: compressão e cache de conteúdo web.')
+    ,@('^IIS-.*(ASP|Net|ISAPI|CGI|WebSockets|ServerSideInclude)', 'Suporte do IIS a tecnologias de aplicação (ASP, ASP.NET, CGI, ISAPI, WebSockets).')
+    ,@('^IIS-.*(Log|Monitor|Tracing|Request)', 'Registro e monitoramento de requisições do IIS.')
+    ,@('^IIS-', 'Componente do servidor web IIS (parte da hospedagem de sites no Windows).')
+    ,@('^WCF-', 'Componente do WCF (Windows Communication Foundation) para serviços .NET.')
+    ,@('^MSMQ-', 'Componente do MSMQ (fila de mensagens para aplicações corporativas).')
+    ,@('^WAS-', 'Componente do Serviço de Ativação do Windows (usado pelo IIS/WCF).')
+    ,@('^Microsoft-Hyper-V', 'Componente do Hyper-V (virtualização de máquinas).')
+    ,@('^Printing-', 'Componente de impressão do Windows.')
+    ,@('^SMB1', 'Componente do protocolo SMB 1.0 (antigo e inseguro).')
+    ,@('^NFS|NFS-', 'Componente de compartilhamento NFS (Unix/Linux).')
+    ,@('^Client-', 'Recurso do Windows para dispositivos dedicados/quiosque.')
+    ,@('^Microsoft-Windows-.*Package$', 'Pacote opcional do Windows (componente de apoio).')
+)
+function Get-AZFeatureInfo([string]$Name) {
+    if ($script:azFeatureInfoExact.ContainsKey($Name)) { return $script:azFeatureInfoExact[$Name] }
+    foreach ($p in $script:azFeatureInfoPatterns) { if ($Name -match $p[0]) { return $p[1] } }
+    return 'Recurso opcional do Windows (sem descrição cadastrada). Pesquise o nome técnico antes de alterar.'
+}
+
+function New-AZFeatureItem($feature) {
+    $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName)
+    [void]$item.SubItems.Add($feature.State)
+    [void]$item.SubItems.Add((Get-AZFeatureInfo $feature.FeatureName))
+    $item.Tag = $feature.FeatureName
+    $item.ForeColor = if ($feature.State -eq 'Enabled') { Get-AZSemanticColor 'Ok' } else { Get-AZSemanticColor 'Bad' }
+    return $item
+}
+
 function Check-WindowsFeaturesStatus {
     # --- ETAPA 0: Preparar a UI ---
     $analyzeButton = $null
@@ -4667,18 +4789,13 @@ function Check-WindowsFeaturesStatus {
             if ($results.Count -gt 0) {
                 $script:cachedWindowsFeatures = $results
                 $rows = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
-                foreach ($feature in $results) {
-                    $item = New-Object System.Windows.Forms.ListViewItem($feature.FeatureName)
-                    [void]$item.SubItems.Add($feature.State)
-                    $item.Tag = $feature.FeatureName
-                    $item.ForeColor = if ($feature.State -eq 'Enabled') { Get-AZSemanticColor 'Ok' } else { Get-AZSemanticColor 'Bad' }
-                    $rows.Add($item)
-                }
+                foreach ($feature in $results) { $rows.Add((New-AZFeatureItem $feature)) }
+
                 $windowsFeaturesListView.Items.AddRange($rows.ToArray())
                 Update-Status "Lista de Recursos do Windows carregada: $($results.Count) recursos."
             } else { Update-Status "AVISO: Nenhum recurso opcional foi encontrado após a análise." }
         } finally { $windowsFeaturesListView.EndUpdate() }
-        $windowsFeaturesListView.AutoResizeColumns(1)
+        $windowsFeaturesListView.AutoResizeColumns(1); $windowsFeaturesListView.Columns[2].Width = [math]::Max($windowsFeaturesListView.Columns[2].Width, 520)
     } -OnError {
         param($m)
         $form.Cursor = [System.Windows.Forms.Cursors]::Default
@@ -6676,7 +6793,47 @@ function Show-AZAdmin {
     $dlg.Dispose()
 }
 
-function Populate-GodModeList { $script:godModeItems = @(); $path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace"; Get-ChildItem $path -EA SilentlyContinue | % { $name = (Get-ItemProperty -Path $_.PSPath -Name '(default)' -EA SilentlyContinue).'(default)'; $cmd = "explorer.exe shell:::$($_.PSChildName)"; if (-not [string]::IsNullOrWhiteSpace($name)) { $script:godModeItems += @{ Name = $name; Command = $cmd } } }; $script:godModeItems = $script:godModeItems | Sort-Object Name; $godModeListView.Items.Clear(); $script:godModeItems.ForEach({ $item = New-Object System.Windows.Forms.ListViewItem($_.Name); $item.SubItems.Add($_.Command) | Out-Null; $godModeListView.Items.Add($item) | Out-Null }); $godModeListView.AutoResizeColumns(1); $godModeListView.Add_MouseDoubleClick({ if ($this.SelectedItems.Count -gt 0) { $cmd = $this.SelectedItems[0].SubItems[1].Text; try { $parts = $cmd -split ' ', 2; $exe = $parts[0]; $args = if ($parts.Count -gt 1) { $parts[1] } else { "" }; Start-Process -FilePath $exe -ArgumentList $args } catch {} } }); $godModeSearchBox.Add_TextChanged({ $text = $this.Text; $godModeListView.BeginUpdate(); $godModeListView.Items.Clear(); $script:godModeItems | ? { $_.Name -like "*$text*" } | % { $item = New-Object System.Windows.Forms.ListViewItem($_.Name); $item.SubItems.Add($_.Command) | Out-Null; $godModeListView.Items.Add($item) | Out-Null }; $godModeListView.EndUpdate() }) }
+function Get-AZControlPanelInfo([string]$Guid) {
+    # Descricao oficial do Windows (InfoTip do item, no idioma do sistema); '@dll,-id' e resolvido com SHLoadIndirectString
+    try {
+        if (-not ('AZIndirect' -as [type])) {
+            Add-Type -TypeDefinition 'using System;using System.Text;using System.Runtime.InteropServices;public static class AZIndirect{[DllImport("shlwapi.dll",CharSet=CharSet.Unicode)]public static extern int SHLoadIndirectString(string src,StringBuilder buf,int cch,IntPtr r);public static string Get(string s){var sb=new StringBuilder(1024);return SHLoadIndirectString(s,sb,sb.Capacity,IntPtr.Zero)==0?sb.ToString():null;}}'
+        }
+        $tip = (Get-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\CLSID\$Guid" -Name InfoTip -ErrorAction SilentlyContinue).InfoTip
+        if ($tip) {
+            $txt = if ("$tip" -like '@*') { [AZIndirect]::Get("$tip") } else { "$tip" }
+            if (-not [string]::IsNullOrWhiteSpace($txt)) { return $txt.Trim() }
+        }
+    } catch { }
+    return "Abre este item do Painel de Controle."
+}
+
+function Populate-GodModeList {
+    $script:godModeItems = @()
+    $path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace"
+    foreach ($k in @(Get-ChildItem $path -ErrorAction SilentlyContinue)) {
+        $name = (Get-ItemProperty -Path $k.PSPath -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $script:godModeItems += @{ Name = $name; Command = "explorer.exe shell:::$($k.PSChildName)"; Info = (Get-AZControlPanelInfo $k.PSChildName) }
+    }
+    $script:godModeItems = @($script:godModeItems | Sort-Object { $_.Name })
+    $fill = {
+        param($text)
+        $godModeListView.BeginUpdate(); $godModeListView.Items.Clear()
+        foreach ($g in $script:godModeItems) {
+            if ($text -and $g.Name -notlike "*$text*" -and $g.Info -notlike "*$text*") { continue }
+            $item = New-Object System.Windows.Forms.ListViewItem($g.Name)
+            [void]$item.SubItems.Add($g.Command); [void]$item.SubItems.Add($g.Info)
+            [void]$godModeListView.Items.Add($item)
+        }
+        $godModeListView.EndUpdate()
+    }
+    & $fill ""
+    $godModeListView.AutoResizeColumns(1)
+    $godModeListView.Add_MouseDoubleClick({ if ($this.SelectedItems.Count -gt 0) { $cmd = $this.SelectedItems[0].SubItems[1].Text; try { $parts = $cmd -split ' ', 2; $exe = $parts[0]; $args = if ($parts.Count -gt 1) { $parts[1] } else { "" }; Start-Process -FilePath $exe -ArgumentList $args } catch {} } })
+    $script:godModeFill = $fill
+    $godModeSearchBox.Add_TextChanged({ & $script:godModeFill $this.Text })
+}
 function Set-CheckedStateOnControl { param($Control, $State); if ($Control -is [System.Windows.Forms.CheckedListBox]) { for ($i = 0; $i -lt $Control.Items.Count; $i++) { $Control.SetItemChecked($i, $State) } } elseif ($Control -is [System.Windows.Forms.TreeView]) { function Set-Node($nodes, $check) { foreach ($n in $nodes) { $n.Checked = $check; if ($n.Nodes.Count -gt 0) { Set-Node $n.Nodes $check } } }; Set-Node $Control.Nodes $State } elseif ($Control -is [System.Windows.Forms.ListView]) { $Control.Items | % { $_.Checked = $State } } }
 function Sort-ListView {
     param($sender, $e)
@@ -6784,7 +6941,7 @@ function Start-Execution {
                         }
                     }
                 }
-                "Personalização (Beta)" {
+                "Personalização" {
                     $personalizationCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $personalizationTasks[$_] }) | Out-Null }
                 }
                 "Softwares" {
@@ -7226,7 +7383,7 @@ $complianceTabPage = New-Object System.Windows.Forms.TabPage; $complianceTabPage
 $script:complianceTabPage = $complianceTabPage
 $systemTabPage = New-Object System.Windows.Forms.TabPage; $systemTabPage.Text = "Sistema e Manutenção"
 $filesTabPage = New-Object System.Windows.Forms.TabPage; $filesTabPage.Text = "Limpeza de Arquivos e Registros"
-$personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "Personalização (Beta)"
+$personalizationTabPage = New-Object System.Windows.Forms.TabPage; $personalizationTabPage.Text = "Personalização"
 $softwaresTabPage = New-Object System.Windows.Forms.TabPage; $softwaresTabPage.Text = "Softwares"
 $debloatTabPage = New-Object System.Windows.Forms.TabPage; $debloatTabPage.Text = "Otimização e Bloatware"
 $endpointSecurityTabPage = New-Object System.Windows.Forms.TabPage; $endpointSecurityTabPage.Text = "Endpoint Security"
@@ -7235,7 +7392,7 @@ $windowsFeaturesTabPage = New-Object System.Windows.Forms.TabPage; $windowsFeatu
 
 # Abas estaveis primeiro; as Beta ficam juntas no fim, depois de um separador (que nao pode ser selecionado)
 $sepTabPage = New-Object System.Windows.Forms.TabPage; $sepTabPage.Text = "- BETA -"; $sepTabPage.Tag = "AZSep"
-$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $softwaresTabPage, $driversTabPage, $complianceTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $sepTabPage, $personalizationTabPage, $windowsFeaturesTabPage))
+$tabControl.TabPages.AddRange(@($homeTabPage, $systemTabPage, $filesTabPage, $softwaresTabPage, $driversTabPage, $complianceTabPage, $debloatTabPage, $endpointSecurityTabPage, $godModeTabPage, $personalizationTabPage, $sepTabPage, $windowsFeaturesTabPage))
 $tabControl.Add_Selecting({ param($s, $e) if ($e.TabPage -and $e.TabPage.Tag -eq "AZSep") { $e.Cancel = $true } })
 Set-AZTabIcons
 
@@ -7272,6 +7429,7 @@ $windowsFeaturesListView.Name = "featuresListView"
 $windowsFeaturesListView.Add_ColumnClick({ Sort-ListView @args }) 
 $windowsFeaturesListView.Columns.Add("Nome Técnico", 350) | Out-Null
 $windowsFeaturesListView.Columns.Add("Status", 100) | Out-Null
+$windowsFeaturesListView.Columns.Add("O que faz", 560) | Out-Null
 $featuresMainPanelGroup = (Create-TitledControlPanel $featuresContainerPanel "Recursos Opcionais do Windows" $windowsFeaturesListView -ExtraButtonText "Analisar Recursos" -ExtraButtonAction { Check-WindowsFeaturesStatus }).Parent
 
 $featuresContainerPanel.Controls.Add($featuresMainPanelGroup, 0, 2)
@@ -7499,7 +7657,7 @@ $godModeSearchBox = New-Object System.Windows.Forms.TextBox; $godModeSearchBox.D
 $godModeListView = New-Object System.Windows.Forms.ListView; $godModeListView.Dock = "Fill"; $godModeListView.View = "Details"; $godModeListView.FullRowSelect = $true
 $godModeListView.Name = 'godModeListView' # Atribui um nome para o estado da ordenacao
 $godModeListView.Add_ColumnClick({ Sort-ListView @args }) # Adiciona o evento de ordenacao
-Add-ListViewColumns $godModeListView @("Nome da Configuração", "Comando")
+Add-ListViewColumns $godModeListView @("Nome da Configuração", "Comando", "O que faz")
 $godModeGroup.Controls.AddRange(@($godModeListView, $godModeSearchBox))
 $godModeTabPage.Controls.Add($godModeGroup)
 
@@ -9754,10 +9912,8 @@ $featuresSearchBox.Add_TextChanged({
     $txt = $this.Text
     if ($script:cachedWindowsFeatures) {
         $windowsFeaturesListView.BeginUpdate(); $windowsFeaturesListView.Items.Clear()
-        $script:cachedWindowsFeatures | Where-Object { $_.FeatureName -like "*$txt*" } | ForEach-Object {
-            $itm = New-Object System.Windows.Forms.ListViewItem($_.FeatureName); $itm.SubItems.Add($_.State); $itm.Tag = $_.FeatureName
-            if ($_.State -eq 'Enabled') { $itm.ForeColor = (Get-AZSemanticColor 'Ok'); $itm.Checked = $false } else { $itm.ForeColor = (Get-AZSemanticColor 'Bad') }
-            $windowsFeaturesListView.Items.Add($itm) | Out-Null
+        $script:cachedWindowsFeatures | Where-Object { $_.FeatureName -like "*$txt*" -or (Get-AZFeatureInfo $_.FeatureName) -like "*$txt*" } | ForEach-Object {
+            $windowsFeaturesListView.Items.Add((New-AZFeatureItem $_)) | Out-Null
         }
         $windowsFeaturesListView.EndUpdate()
     }
@@ -9771,7 +9927,7 @@ $tabControl.Add_SelectedIndexChanged({
     $script:uiBeat.Activity = "aba: $currentTabName"
     
     # Controle dos botoes de execucao (Run Current)
-    $runnableTabs = @("Sistema e Manutenção", "Recursos do Windows (Beta)", "Personalização (Beta)", "Softwares", "Otimização e Bloatware", "Endpoint Security")
+    $runnableTabs = @("Sistema e Manutenção", "Recursos do Windows (Beta)", "Personalização", "Softwares", "Otimização e Bloatware", "Endpoint Security")
     $runCurrentTabButton.Enabled = $currentTabName -in $runnableTabs
 
     # --- LÓGICA 1: Aba de Limpeza (Arquivos e Registro) ---

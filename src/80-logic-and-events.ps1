@@ -467,10 +467,8 @@ $featuresSearchBox.Add_TextChanged({
     $txt = $this.Text
     if ($script:cachedWindowsFeatures) {
         $windowsFeaturesListView.BeginUpdate(); $windowsFeaturesListView.Items.Clear()
-        $script:cachedWindowsFeatures | Where-Object { $_.FeatureName -like "*$txt*" } | ForEach-Object {
-            $itm = New-Object System.Windows.Forms.ListViewItem($_.FeatureName); $itm.SubItems.Add($_.State); $itm.Tag = $_.FeatureName
-            if ($_.State -eq 'Enabled') { $itm.ForeColor = (Get-AZSemanticColor 'Ok'); $itm.Checked = $false } else { $itm.ForeColor = (Get-AZSemanticColor 'Bad') }
-            $windowsFeaturesListView.Items.Add($itm) | Out-Null
+        $script:cachedWindowsFeatures | Where-Object { $_.FeatureName -like "*$txt*" -or (Get-AZFeatureInfo $_.FeatureName) -like "*$txt*" } | ForEach-Object {
+            $windowsFeaturesListView.Items.Add((New-AZFeatureItem $_)) | Out-Null
         }
         $windowsFeaturesListView.EndUpdate()
     }
@@ -484,7 +482,7 @@ $tabControl.Add_SelectedIndexChanged({
     $script:uiBeat.Activity = "aba: $currentTabName"
     
     # Controle dos botoes de execucao (Run Current)
-    $runnableTabs = @("Sistema e Manutenção", "Recursos do Windows (Beta)", "Personalização (Beta)", "Softwares", "Otimização e Bloatware", "Endpoint Security")
+    $runnableTabs = @("Sistema e Manutenção", "Recursos do Windows (Beta)", "Personalização", "Softwares", "Otimização e Bloatware", "Endpoint Security")
     $runCurrentTabButton.Enabled = $currentTabName -in $runnableTabs
 
     # --- LÓGICA 1: Aba de Limpeza (Arquivos e Registro) ---

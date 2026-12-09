@@ -976,7 +976,47 @@ function Show-AZAdmin {
     $dlg.Dispose()
 }
 
-function Populate-GodModeList { $script:godModeItems = @(); $path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace"; Get-ChildItem $path -EA SilentlyContinue | % { $name = (Get-ItemProperty -Path $_.PSPath -Name '(default)' -EA SilentlyContinue).'(default)'; $cmd = "explorer.exe shell:::$($_.PSChildName)"; if (-not [string]::IsNullOrWhiteSpace($name)) { $script:godModeItems += @{ Name = $name; Command = $cmd } } }; $script:godModeItems = $script:godModeItems | Sort-Object Name; $godModeListView.Items.Clear(); $script:godModeItems.ForEach({ $item = New-Object System.Windows.Forms.ListViewItem($_.Name); $item.SubItems.Add($_.Command) | Out-Null; $godModeListView.Items.Add($item) | Out-Null }); $godModeListView.AutoResizeColumns(1); $godModeListView.Add_MouseDoubleClick({ if ($this.SelectedItems.Count -gt 0) { $cmd = $this.SelectedItems[0].SubItems[1].Text; try { $parts = $cmd -split ' ', 2; $exe = $parts[0]; $args = if ($parts.Count -gt 1) { $parts[1] } else { "" }; Start-Process -FilePath $exe -ArgumentList $args } catch {} } }); $godModeSearchBox.Add_TextChanged({ $text = $this.Text; $godModeListView.BeginUpdate(); $godModeListView.Items.Clear(); $script:godModeItems | ? { $_.Name -like "*$text*" } | % { $item = New-Object System.Windows.Forms.ListViewItem($_.Name); $item.SubItems.Add($_.Command) | Out-Null; $godModeListView.Items.Add($item) | Out-Null }; $godModeListView.EndUpdate() }) }
+function Get-AZControlPanelInfo([string]$Guid) {
+    # Descricao oficial do Windows (InfoTip do item, no idioma do sistema); '@dll,-id' e resolvido com SHLoadIndirectString
+    try {
+        if (-not ('AZIndirect' -as [type])) {
+            Add-Type -TypeDefinition 'using System;using System.Text;using System.Runtime.InteropServices;public static class AZIndirect{[DllImport("shlwapi.dll",CharSet=CharSet.Unicode)]public static extern int SHLoadIndirectString(string src,StringBuilder buf,int cch,IntPtr r);public static string Get(string s){var sb=new StringBuilder(1024);return SHLoadIndirectString(s,sb,sb.Capacity,IntPtr.Zero)==0?sb.ToString():null;}}'
+        }
+        $tip = (Get-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\CLSID\$Guid" -Name InfoTip -ErrorAction SilentlyContinue).InfoTip
+        if ($tip) {
+            $txt = if ("$tip" -like '@*') { [AZIndirect]::Get("$tip") } else { "$tip" }
+            if (-not [string]::IsNullOrWhiteSpace($txt)) { return $txt.Trim() }
+        }
+    } catch { }
+    return "Abre este item do Painel de Controle."
+}
+
+function Populate-GodModeList {
+    $script:godModeItems = @()
+    $path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace"
+    foreach ($k in @(Get-ChildItem $path -ErrorAction SilentlyContinue)) {
+        $name = (Get-ItemProperty -Path $k.PSPath -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $script:godModeItems += @{ Name = $name; Command = "explorer.exe shell:::$($k.PSChildName)"; Info = (Get-AZControlPanelInfo $k.PSChildName) }
+    }
+    $script:godModeItems = @($script:godModeItems | Sort-Object { $_.Name })
+    $fill = {
+        param($text)
+        $godModeListView.BeginUpdate(); $godModeListView.Items.Clear()
+        foreach ($g in $script:godModeItems) {
+            if ($text -and $g.Name -notlike "*$text*" -and $g.Info -notlike "*$text*") { continue }
+            $item = New-Object System.Windows.Forms.ListViewItem($g.Name)
+            [void]$item.SubItems.Add($g.Command); [void]$item.SubItems.Add($g.Info)
+            [void]$godModeListView.Items.Add($item)
+        }
+        $godModeListView.EndUpdate()
+    }
+    & $fill ""
+    $godModeListView.AutoResizeColumns(1)
+    $godModeListView.Add_MouseDoubleClick({ if ($this.SelectedItems.Count -gt 0) { $cmd = $this.SelectedItems[0].SubItems[1].Text; try { $parts = $cmd -split ' ', 2; $exe = $parts[0]; $args = if ($parts.Count -gt 1) { $parts[1] } else { "" }; Start-Process -FilePath $exe -ArgumentList $args } catch {} } })
+    $script:godModeFill = $fill
+    $godModeSearchBox.Add_TextChanged({ & $script:godModeFill $this.Text })
+}
 function Set-CheckedStateOnControl { param($Control, $State); if ($Control -is [System.Windows.Forms.CheckedListBox]) { for ($i = 0; $i -lt $Control.Items.Count; $i++) { $Control.SetItemChecked($i, $State) } } elseif ($Control -is [System.Windows.Forms.TreeView]) { function Set-Node($nodes, $check) { foreach ($n in $nodes) { $n.Checked = $check; if ($n.Nodes.Count -gt 0) { Set-Node $n.Nodes $check } } }; Set-Node $Control.Nodes $State } elseif ($Control -is [System.Windows.Forms.ListView]) { $Control.Items | % { $_.Checked = $State } } }
 function Sort-ListView {
     param($sender, $e)
@@ -1084,7 +1124,7 @@ function Start-Execution {
                         }
                     }
                 }
-                "Personalização (Beta)" {
+                "Personalização" {
                     $personalizationCheckedListBox.CheckedItems | ForEach-Object { $tasksToProcess.Add(@{ Name = $_; Definition = $personalizationTasks[$_] }) | Out-Null }
                 }
                 "Softwares" {

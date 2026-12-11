@@ -1,3 +1,4 @@
+f513cb4a8fb4a168dc15faa52c48c71e1d5dd588d58f762e0a9eff7b7bc67f03|d54df15|2026-12-11T15:54:26-03:00|Personalizacao: tarefa para trocar o buscador padrao do Edge de Bing para Google (politica do Edge) com validacao em duas etapas
 db6dcb5ccb411f010f0ad0c28266c0214ddd4308a551011aba51719b8c38196a|7cafb28|2026-12-09T08:16:17-03:00|Revisao de codigo: corrige 3 bugs silenciosos (nome da ferramenta sumia no aviso de drivers, tempo da analise do registro sempre 0 s, timer de inatividade morria apos a primeira execucao)
 f21bd1f28232916dcc42580c0de9b8b50c9204b4eac576bc6d5863cabef391ff|99646e7|2026-12-09T08:07:24-03:00|Recursos do Windows e God Mode: coluna O que faz com explicacao de cada item; Personalizacao sai do Beta
 adfde2489be2ea4b3f42d2f4d24e033d920368ae0080d691367d566cb562bbed|c90dc39|2026-12-09T07:52:45-03:00|Home: score mostra 100/100 inteiro (caixa do numero estava cortando o ultimo digito)

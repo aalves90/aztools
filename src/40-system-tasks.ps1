@@ -404,6 +404,85 @@ function Ensure-WingetIsInstalled {
     }
     return $false
 }
+function Get-AZEdgeProfileSearch {
+    # Buscador padrao EFETIVO de cada perfil do Edge (o Edge grava no arquivo Preferences do perfil)
+    $ud = Join-Path $env:LOCALAPPDATA "Microsoft\Edge\User Data"
+    $out = @()
+    if (-not (Test-Path -LiteralPath $ud)) { return $out }
+    foreach ($d in @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
+        $pf = Join-Path $d.FullName "Preferences"
+        if (-not (Test-Path -LiteralPath $pf)) { continue }
+        try {
+            $t = (Get-Content -LiteralPath $pf -Raw -Encoding UTF8 | ConvertFrom-Json).default_search_provider_data.mirrored_template_url_data
+            if ($t -and "$($t.short_name)") { $out += [pscustomobject]@{ Profile = $d.Name; Name = "$($t.short_name)"; Keyword = "$($t.keyword)" } }
+        } catch { }
+    }
+    return $out
+}
+
+function Set-EdgeDefaultSearchGoogle {
+    # Troca o buscador padrao do Edge (Bing) para o Google via POLITICA do Edge (a forma oficial para TI) e valida o resultado.
+    $edgeExe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $edgeExe) { throw "Microsoft Edge não encontrado neste computador." }
+
+    $pol = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
+    $want = [ordered]@{
+        DefaultSearchProviderEnabled    = @{ Type = 'DWord';  Value = 1 }
+        DefaultSearchProviderName       = @{ Type = 'String'; Value = 'Google' }
+        DefaultSearchProviderKeyword    = @{ Type = 'String'; Value = 'google.com' }
+        DefaultSearchProviderSearchURL  = @{ Type = 'String'; Value = 'https://www.google.com/search?q={searchTerms}' }
+        DefaultSearchProviderSuggestURL = @{ Type = 'String'; Value = 'https://www.google.com/complete/search?output=chrome&q={searchTerms}' }
+    }
+    Update-Status "... Definindo o Google como buscador padrão do Edge (política do Edge no Registro)."
+    try {
+        if (-not (Test-Path -LiteralPath $pol)) { New-Item -Path $pol -Force -ErrorAction Stop | Out-Null }
+        foreach ($k in $want.Keys) { Set-ItemProperty -Path $pol -Name $k -Value $want[$k].Value -Type $want[$k].Type -Force -ErrorAction Stop }
+    } catch { throw "Não foi possível gravar a política do Edge (precisa de administrador). Detalhes: $($_.Exception.Message)" }
+
+    # --- VALIDACAO 1: a politica foi gravada exatamente como esperado? ---
+    $bad = @()
+    $now = Get-ItemProperty -Path $pol -ErrorAction SilentlyContinue
+    foreach ($k in $want.Keys) { if ("$($now.$k)" -ne "$($want[$k].Value)") { $bad += $k } }
+    if ($bad.Count -gt 0) { throw "VALIDAÇÃO FALHOU: a política não ficou como esperado ($($bad -join ', '))." }
+    Update-Status "   OK (1/2) Política gravada e conferida: buscador = Google ($($want.DefaultSearchProviderSearchURL.Value))."
+
+    # --- VALIDACAO 2: o Edge ja esta usando o Google? (so o Edge reiniciado aplica a politica) ---
+    $effective = {
+        $prof = @(Get-AZEdgeProfileSearch)
+        [pscustomobject]@{ Profiles = $prof; AllGoogle = ($prof.Count -gt 0 -and @($prof | Where-Object { $_.Name -notmatch 'Google' }).Count -eq 0) }
+    }
+    $st = & $effective
+    $running = @(Get-Process -Name msedge -ErrorAction SilentlyContinue)
+    if ($st.AllGoogle) {
+        Update-Status "   OK (2/2) Validado: todos os perfis do Edge já usam o Google ($(($st.Profiles | ForEach-Object { $_.Profile }) -join ', '))."
+        return
+    }
+    if ($running.Count -gt 0) {
+        $msg = "A política foi gravada, mas o Edge aberto só passa a usar o Google depois de reiniciar.`n`nFechar o Edge agora e reabri-lo para aplicar e validar?`n(As abas abertas costumam ser restauradas; salve o que estiver fazendo no navegador.)"
+        if (-not (Confirm-Action $msg "Edge: buscador Google")) {
+            Update-Status "AVISO: política gravada, mas ainda NÃO validada no Edge: feche e abra o Edge e rode esta tarefa de novo para validar."
+            return
+        }
+        Update-Status "... Fechando o Edge para aplicar a política..."
+        Get-Process -Name msedge, msedgewebview2 -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'msedge' } | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+    Update-Status "... Abrindo o Edge para aplicar a política (aguarde até 45 s)..."
+    $p = Start-Process -FilePath $edgeExe -ArgumentList "--restore-last-session" -PassThru
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $ok = $false
+    while ($sw.Elapsed.TotalSeconds -lt 45) {
+        Start-Sleep -Seconds 3
+        $st = & $effective
+        if ($st.AllGoogle) { $ok = $true; break }
+    }
+    if ($ok) {
+        Update-Status "   OK (2/2) Validado: o Edge está usando o Google como buscador padrão ($(($st.Profiles | ForEach-Object { "$($_.Profile)=$($_.Name)" }) -join ', '))."
+    } else {
+        $seen = if ($st.Profiles.Count -gt 0) { ($st.Profiles | ForEach-Object { "$($_.Profile)=$($_.Name)" }) -join ', ' } else { 'sem dados nos perfis' }
+        throw "VALIDAÇÃO FALHOU: a política está no Registro, mas o Edge ainda reporta: $seen. Abra edge://policy no Edge e confira se 'DefaultSearchProviderEnabled' aparece sem erro (GPO do domínio pode estar sobrescrevendo)."
+    }
+}
+
 function Set-TargetReleaseVersion {
     # --- ETAPA 1: Definir Politicas de Registro (GPedit) ---
     $targetVersion = $script:config.TargetReleaseVersion

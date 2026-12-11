@@ -26,6 +26,7 @@ $personalizationTasks = [ordered]@{
     "Configurar Tema e Barra de Tarefas"       = { Configure-System-ThemeAndTaskbar }
     "Configurar Wallpaper do Windows (com Seleção)" = @{ Action = { Configure-System-Wallpaper }; Interactive = $true }
     "Instalar Fundos do Microsoft Teams"  = @{ Action = { Configure-Teams-Backgrounds }; Interactive = $true }
+    "Edge: definir o Google como buscador padrão (troca o Bing) e validar" = @{ Action = { Set-EdgeDefaultSearchGoogle }; Interactive = $true }
 }
 
 $debloatTasks = [ordered]@{

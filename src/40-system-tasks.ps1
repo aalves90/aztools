@@ -1579,7 +1579,53 @@ function Clean-SelectedFiles {
         param($ItemsToClean)
         
         function Log($msg) { Write-Output "LOG:$msg" }
-        
+
+        # Apaga arquivo a arquivo (sem Remove-Item -Recurse nem cmd): nunca segue atalhos/junctions, pula o que esta em uso,
+        # informa o andamento a cada 3 s e guarda o MOTIVO de cada falha.
+        $script:st = @{ Files = 0; Bytes = 0L; Fail = 0; Reasons = @{}; Sample = New-Object System.Collections.ArrayList; Last = [Diagnostics.Stopwatch]::StartNew() }
+        function Add-Fail($path, $ex) {
+            $e = if ($ex.InnerException) { $ex.InnerException } else { $ex }
+            $why = if ($e -is [UnauthorizedAccessException]) { 'sem permissão' } elseif ($e -is [IO.IOException] -and $e.Message -match 'being used|sendo usado|outro processo|another process') { 'em uso por outro programa' } else { $e.Message.Trim() }
+            $script:st.Fail++
+            $script:st.Reasons[$why] = 1 + [int]$script:st.Reasons[$why]
+            if ($script:st.Sample.Count -lt 8) { [void]$script:st.Sample.Add("$path -> $why") }
+        }
+        function Remove-OneFile($f) {
+            try {
+                $fi = New-Object IO.FileInfo($f)
+                $len = $fi.Length
+                if ($fi.IsReadOnly) { $fi.IsReadOnly = $false }
+                $fi.Delete()
+                $script:st.Files++; $script:st.Bytes += $len
+            } catch { Add-Fail $f $_.Exception }
+        }
+        function Remove-AZTree($root) {
+            $stack = New-Object System.Collections.Generic.Stack[string]; $stack.Push($root)
+            $dirs = New-Object System.Collections.Generic.List[string]
+            while ($stack.Count -gt 0) {
+                $d = $stack.Pop()
+                if ($script:st.Last.Elapsed.TotalSeconds -ge 3) {
+                    Log ("     ... {0} arquivo(s) apagados ({1:N0} MB), {2} ignorado(s); em: {3}" -f $script:st.Files, ($script:st.Bytes / 1MB), $script:st.Fail, $d)
+                    $script:st.Last.Restart()
+                }
+                try { $entries = @((New-Object IO.DirectoryInfo($d)).GetFileSystemInfos()) } catch { Add-Fail $d $_.Exception; continue }
+                foreach ($en in $entries) {
+                    $isDir = [bool]($en.Attributes -band [IO.FileAttributes]::Directory)
+                    if ($isDir) {
+                        if ($en.Attributes -band [IO.FileAttributes]::ReparsePoint) { try { [IO.Directory]::Delete($en.FullName, $false) } catch { Add-Fail $en.FullName $_.Exception } }
+                        else { $stack.Push($en.FullName); $dirs.Add($en.FullName) }
+                    } else {
+                        Remove-OneFile $en.FullName
+                        if ($script:st.Last.Elapsed.TotalSeconds -ge 3) {
+                            Log ("     ... {0} arquivo(s) apagados ({1:N0} MB), {2} ignorado(s); em: {3}" -f $script:st.Files, ($script:st.Bytes / 1MB), $script:st.Fail, $d)
+                            $script:st.Last.Restart()
+                        }
+                    }
+                }
+            }
+            for ($i = $dirs.Count - 1; $i -ge 0; $i--) { try { [IO.Directory]::Delete($dirs[$i], $false) } catch { } }   # pasta com item em uso fica
+        }
+
         foreach ($item in $ItemsToClean) {
             try {
                 # Pre-Action
@@ -1591,35 +1637,22 @@ function Clean-SelectedFiles {
                         $targetPath = $ExecutionContext.InvokeCommand.ExpandString($p)
                         if (-not (Test-Path $targetPath)) { continue }
 
-                        $nomeItem = $targetPath | Split-Path -Leaf
-                        Log " ... Apagando: $nomeItem"
+                        Log " ... Apagando: $targetPath"
+                        $before = @{ F = $script:st.Files; B = $script:st.Bytes; X = $script:st.Fail }
 
                         if ($item.Type -eq "FolderContent" -and (Test-Path -LiteralPath $targetPath -PathType Container)) {
                             # Apaga somente o CONTEUDO: a pasta (e suas ACLs originais) e preservada.
-                            Get-ChildItem -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                                $itemPath = $_.FullName
-                                try {
-                                    Remove-Item -LiteralPath $itemPath -Recurse -Force -ErrorAction Stop
-                                } catch {
-                                    if (Test-Path -LiteralPath $itemPath -PathType Container) {
-                                        cmd.exe /c "rmdir /s /q `"$itemPath`"" 2>&1 | Out-Null
-                                    } else {
-                                        cmd.exe /c "del /f /q `"$itemPath`"" 2>&1 | Out-Null
-                                    }
-                                }
-                            }
+                            Remove-AZTree $targetPath
                         } else {
                             # File/Action: o caminho pode conter curingas (ex.: Minidump\*), entao -Path e intencional.
-                            try {
-                                Remove-Item -Path $targetPath -Recurse -Force -ErrorAction Stop
-                            } catch {
-                                if (Test-Path -LiteralPath $targetPath -PathType Container) {
-                                    cmd.exe /c "rmdir /s /q `"$targetPath`"" 2>&1 | Out-Null
-                                } else {
-                                    cmd.exe /c "del /f /q `"$targetPath`"" 2>&1 | Out-Null
-                                }
+                            foreach ($m in @(Get-Item -Path $targetPath -Force -ErrorAction SilentlyContinue)) {
+                                if ($m.PSIsContainer) {
+                                    if (-not ($m.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-AZTree $m.FullName }
+                                    try { [IO.Directory]::Delete($m.FullName, $false) } catch { }
+                                } else { Remove-OneFile $m.FullName }
                             }
                         }
+                        Log ("     {0} arquivo(s) apagado(s), {1:N1} MB, {2} ignorado(s)." -f ($script:st.Files - $before.F), (($script:st.Bytes - $before.B) / 1MB), ($script:st.Fail - $before.X))
                     }
                 }
 
@@ -1631,17 +1664,30 @@ function Clean-SelectedFiles {
                 Log "ERRO ao processar item: $($_.Exception.Message)"
             }
         }
+
+        Log ("RESUMO: {0} arquivo(s) apagado(s), {1:N0} MB liberados, {2} não apagado(s)." -f $script:st.Files, ($script:st.Bytes / 1MB), $script:st.Fail)
+        if ($script:st.Fail -gt 0) {
+            Log ("   Motivos: " + (($script:st.Reasons.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Value)x $($_.Key)" }) -join ' | '))
+            foreach ($s in $script:st.Sample) { Log "   ex.: $s" }
+        }
     }
 
     $cleanupJob = Start-Job -ScriptBlock $jobBlock -ArgumentList (,$cleanList)
     
     # Loop de espera ativo que mantem a interface responsiva
+    $silence = [Diagnostics.Stopwatch]::StartNew(); $nextWarn = 30; $lastLine = "iniciando"
     while ($cleanupJob.State -eq 'Running') {
         $results = Receive-Job -Job $cleanupJob
         if ($results) {
             foreach ($line in $results) {
-                if ($line -like "LOG:*") { Update-Status $line.Substring(4) }
+                if ($line -like "LOG:*") { Update-Status $line.Substring(4); $lastLine = $line.Substring(4).Trim() }
             }
+            $silence.Restart(); $nextWarn = 30
+        } elseif ($silence.Elapsed.TotalSeconds -ge $nextWarn) {
+            # sem novidade: diz onde parou (um arquivo/servico pode estar travando) e desiste depois de 10 min
+            Update-Status "AVISO: sem resposta há $([int]$silence.Elapsed.TotalSeconds) s. Último passo: $lastLine"
+            $nextWarn += 30
+            if ($silence.Elapsed.TotalMinutes -ge 10) { Update-Status "ERRO: limpeza interrompida após 10 min sem resposta em: $lastLine"; Stop-Job -Job $cleanupJob; Start-Service wuauserv, DoSvc -ErrorAction SilentlyContinue; break }
         }
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 200
